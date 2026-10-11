@@ -281,6 +281,10 @@ export class CompilerEngine {
           }
           if (File.exists("bridge.o")) {
             write_ptr(argvMem, argIdx * 2, "bridge.o" as pointer); argIdx = argIdx + 1;
+          } else if (File.exists("bin/libbridge.so")) {
+            write_ptr(argvMem, argIdx * 2, "bin/libbridge.so" as pointer); argIdx = argIdx + 1;
+          } else if (File.exists("libbridge.so")) {
+            write_ptr(argvMem, argIdx * 2, "libbridge.so" as pointer); argIdx = argIdx + 1;
           }
           if (File.exists("bin/llvm_libs.rsp")) {
             write_ptr(argvMem, argIdx * 2, "@bin/llvm_libs.rsp" as pointer); argIdx = argIdx + 1;
@@ -308,8 +312,12 @@ export class CompilerEngine {
             write_ptr(argvMem, argIdx * 2, "-lgcc" as pointer); argIdx = argIdx + 1;
             write_ptr(argvMem, argIdx * 2, "-lgcc_eh" as pointer); argIdx = argIdx + 1;
             write_ptr(argvMem, argIdx * 2, "-lz" as pointer); argIdx = argIdx + 1;
-            write_ptr(argvMem, argIdx * 2, "-lzstd" as pointer); argIdx = argIdx + 1;
-            write_ptr(argvMem, argIdx * 2, "-lxml2" as pointer); argIdx = argIdx + 1;
+            if (File.exists("/usr/lib/libzstd.a") || File.exists("/usr/lib64/libzstd.a")) {
+              write_ptr(argvMem, argIdx * 2, "-lzstd" as pointer); argIdx = argIdx + 1;
+            }
+            if (File.exists("/usr/lib/libxml2.a") || File.exists("/usr/lib64/libxml2.a")) {
+              write_ptr(argvMem, argIdx * 2, "-lxml2" as pointer); argIdx = argIdx + 1;
+            }
           }
           write_ptr(argvMem, argIdx * 2, "-lc" as pointer); argIdx = argIdx + 1;
           write_ptr(argvMem, argIdx * 2, "-lm" as pointer); argIdx = argIdx + 1;
@@ -326,8 +334,12 @@ export class CompilerEngine {
           write_ptr(argvMem, argIdx * 2, "-Bdynamic" as pointer); argIdx = argIdx + 1;
           if (isBuildingRypec) {
             write_ptr(argvMem, argIdx * 2, "-lz" as pointer); argIdx = argIdx + 1;
-            write_ptr(argvMem, argIdx * 2, "-lzstd" as pointer); argIdx = argIdx + 1;
-            write_ptr(argvMem, argIdx * 2, "-lxml2" as pointer); argIdx = argIdx + 1;
+            if (File.exists("/usr/lib/libzstd.so") || File.exists("/usr/lib64/libzstd.so") || File.exists("/usr/lib/libzstd.a") || File.exists("/usr/lib64/libzstd.a")) {
+              write_ptr(argvMem, argIdx * 2, "-lzstd" as pointer); argIdx = argIdx + 1;
+            }
+            if (File.exists("/usr/lib/libxml2.so") || File.exists("/usr/lib64/libxml2.so") || File.exists("/usr/lib/libxml2.a") || File.exists("/usr/lib64/libxml2.a")) {
+              write_ptr(argvMem, argIdx * 2, "-lxml2" as pointer); argIdx = argIdx + 1;
+            }
           }
           write_ptr(argvMem, argIdx * 2, "-lpthread" as pointer); argIdx = argIdx + 1;
           write_ptr(argvMem, argIdx * 2, "-ldl" as pointer); argIdx = argIdx + 1;

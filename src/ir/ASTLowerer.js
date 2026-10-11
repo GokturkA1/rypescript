@@ -1637,6 +1637,7 @@ export class ASTLowerer {
         } else if (elem.type === "MethodDefinition" || elem.type === "TSAbstractMethodDefinition") {
           const mName = elem.key.name || elem.key.value;
           const isConstructor = elem.kind === "constructor";
+          const isGetter = elem.kind === "get";
           const isStatic = Boolean(elem.static);
           const isAbstract = Boolean(elem.abstract || elem.type === "TSAbstractMethodDefinition");
           const retType = isConstructor ? "none" : this.resolveType(elem.value?.returnType);
@@ -1683,6 +1684,7 @@ export class ASTLowerer {
             name: mName,
             className: name,
             isConstructor,
+            isGetter,
             isStatic,
             isAbstract,
             retType,

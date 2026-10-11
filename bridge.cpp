@@ -1,4 +1,5 @@
 // bridge.cpp
+#define LLVM_DISABLE_ABI_BREAKING_CHECKS_ENFORCING 1
 #include "lld/Common/Driver.h"
 #include "llvm/Support/raw_ostream.h"
 #include <vector>
@@ -64,3 +65,99 @@ extern "C" {
         return lld::mingw::link(args, llvm::outs(), llvm::errs(), false, false);
     }
 }
+
+// === 6. LLVM JSON AST C-ABI BRIDGE ===
+#include "llvm/Support/JSON.h"
+#include "llvm/Support/Allocator.h"
+#include "llvm/Support/StringSaver.h"
+#include <memory>
+
+static llvm::BumpPtrAllocator g_str_alloc;
+static llvm::StringSaver g_str_saver(g_str_alloc);
+
+struct RtsJsonDoc {
+    std::unique_ptr<llvm::json::Value> root;
+};
+
+extern "C" {
+    void* rts_json_parse(const char* json_str) {
+        if (!json_str) return nullptr;
+        auto expected = llvm::json::parse(json_str);
+        if (!expected) return nullptr;
+        auto* doc = new RtsJsonDoc();
+        doc->root = std::make_unique<llvm::json::Value>(std::move(*expected));
+        return doc;
+    }
+
+    void rts_json_free(void* doc_handle) {
+        if (doc_handle) {
+            delete static_cast<RtsJsonDoc*>(doc_handle);
+        }
+    }
+
+    void* rts_json_get_root(void* doc_handle) {
+        if (!doc_handle) return nullptr;
+        return static_cast<RtsJsonDoc*>(doc_handle)->root.get();
+    }
+
+    int rts_json_get_kind(void* node) {
+        if (!node) return 0;
+        auto* v = static_cast<const llvm::json::Value*>(node);
+        switch (v->kind()) {
+            case llvm::json::Value::Null: return 0;
+            case llvm::json::Value::Boolean: return 1;
+            case llvm::json::Value::Number: return 2;
+            case llvm::json::Value::String: return 3;
+            case llvm::json::Value::Array: return 4;
+            case llvm::json::Value::Object: return 5;
+        }
+        return 0;
+    }
+
+    bool rts_json_get_bool(void* node) {
+        if (!node) return false;
+        auto* v = static_cast<const llvm::json::Value*>(node);
+        return v->getAsBoolean().value_or(false);
+    }
+
+    double rts_json_get_number(void* node) {
+        if (!node) return 0.0;
+        auto* v = static_cast<const llvm::json::Value*>(node);
+        return v->getAsNumber().value_or(0.0);
+    }
+
+    const char* rts_json_get_string(void* doc_handle, void* node) {
+        if (!node) return "";
+        auto* v = static_cast<const llvm::json::Value*>(node);
+        auto s = v->getAsString();
+        if (!s) return "";
+        return g_str_saver.save(*s).data();
+    }
+
+    void* rts_json_object_get(void* node, const char* key) {
+        if (!node || !key) return nullptr;
+        auto* v = static_cast<const llvm::json::Value*>(node);
+        auto* obj = v->getAsObject();
+        if (!obj) return nullptr;
+        auto* val = obj->get(key);
+        if (!val || val->kind() == llvm::json::Value::Null) return nullptr;
+        return const_cast<llvm::json::Value*>(val);
+    }
+
+    int rts_json_array_size(void* node) {
+        if (!node) return 0;
+        auto* v = static_cast<const llvm::json::Value*>(node);
+        auto* arr = v->getAsArray();
+        if (!arr) return 0;
+        return static_cast<int>(arr->size());
+    }
+
+    void* rts_json_array_get(void* node, int index) {
+        if (!node || index < 0) return nullptr;
+        auto* v = static_cast<const llvm::json::Value*>(node);
+        auto* arr = v->getAsArray();
+        if (!arr || static_cast<size_t>(index) >= arr->size()) return nullptr;
+        return const_cast<llvm::json::Value*>(&(*arr)[index]);
+    }
+}
+

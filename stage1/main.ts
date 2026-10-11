@@ -66,6 +66,14 @@ export function main(args: string[]): i32 {
       linkMode = "static";
     } else if (arg === "--dynamic") {
       linkMode = "dynamic";
+    } else if (arg === "--header") {
+      if (i + 1 < count && args[i + 1].charCodeAt(0) !== 45) {
+        i = i + 1;
+      }
+    } else if (arg === "-L" && i + 1 < count) {
+      i = i + 1;
+    } else if (arg === "-l" && i + 1 < count) {
+      i = i + 1;
     } else if (arg.length > 0 && arg.charCodeAt(0) !== 45 && inputFile.length === 0) { // 45 = '-'
       inputFile = arg;
     }

@@ -842,6 +842,14 @@ export class ExpressionLowerer {
         const fieldMeta = structMeta?.fields.find((f) => f.name === fieldName);
 
         if (!fieldMeta) {
+          const methodMeta = structMeta?.methods?.get(fieldName);
+          if (methodMeta && methodMeta.isGetter) {
+            const fnName = `${base.structName}_${fieldName}`;
+            const retSig = methodMeta.retType === "none" ? "" : ` -> ${methodMeta.retType}`;
+            const ssa = this.builder.nextSSA();
+            this.builder.emit(`${ssa} = func.call @${fnName}(${base.ptr || base.ssa}) : (!llvm.ptr)${retSig}`);
+            return { ssa, ptr: ssa, type: methodMeta.retType, structName: methodMeta.structRetName, isString: methodMeta.isRetString };
+          }
           return { base, methodName: fieldName, isMethodRef: true, structName: base.structName };
         }
 
@@ -1106,9 +1114,48 @@ export class ExpressionLowerer {
     }
 
     if (expr.type === "LogicalExpression") {
-      const lhs = this.lowerExpression(expr.left);
-      const rhs = this.lowerExpression(expr.right);
-      return this.builder.createLogical(expr.operator, lhs, rhs);
+      const isAnd = expr.operator === "&&";
+      let lhs = this.lowerExpression(expr.left);
+      if (lhs.type !== "i1") {
+        if (lhs.type === "!llvm.ptr") {
+          const nullPtr = this.builder.nextSSA();
+          this.builder.emit(`${nullPtr} = llvm.mlir.zero : !llvm.ptr`);
+          lhs = this.builder.createComparison("!=", lhs, { ssa: nullPtr, type: "!llvm.ptr" });
+        } else {
+          lhs = this.coerceType(lhs, "i1");
+        }
+      }
+
+      const resSlot = this.builder.allocateStack("i1");
+      this.builder.store(resSlot.ptr, lhs);
+
+      const rhsBlock = this.builder.nextBlock(isAnd ? "sc_and_rhs" : "sc_or_rhs");
+      const doneBlock = this.builder.nextBlock(isAnd ? "sc_and_done" : "sc_or_done");
+
+      if (isAnd) {
+        this.builder.emitBranchConditional(lhs.ssa, rhsBlock, doneBlock);
+      } else {
+        this.builder.emitBranchConditional(lhs.ssa, doneBlock, rhsBlock);
+      }
+
+      this.builder.emitBlockLabel(rhsBlock);
+      this.builder.hasTerminated = false;
+      let rhs = this.lowerExpression(expr.right);
+      if (rhs.type !== "i1") {
+        if (rhs.type === "!llvm.ptr") {
+          const nullPtr = this.builder.nextSSA();
+          this.builder.emit(`${nullPtr} = llvm.mlir.zero : !llvm.ptr`);
+          rhs = this.builder.createComparison("!=", rhs, { ssa: nullPtr, type: "!llvm.ptr" });
+        } else {
+          rhs = this.coerceType(rhs, "i1");
+        }
+      }
+      this.builder.store(resSlot.ptr, rhs);
+      this.builder.emitBranch(doneBlock);
+
+      this.builder.emitBlockLabel(doneBlock);
+      this.builder.hasTerminated = false;
+      return this.builder.load(resSlot.ptr, "i1");
     }
 
     if (expr.type === "BinaryExpression") {

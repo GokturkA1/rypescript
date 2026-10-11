@@ -379,10 +379,10 @@ export class TargetManager {
               "-lstdc++",
               "-lgcc",
               "-lgcc_eh",
-              "-lz",
-              "-lzstd",
-              "-lxml2"
+              "-lz"
             );
+            if (existsSync("/usr/lib/libzstd.a") || existsSync("/usr/lib64/libzstd.a")) args.push("-lzstd");
+            if (existsSync("/usr/lib/libxml2.a") || existsSync("/usr/lib64/libxml2.a")) args.push("-lxml2");
           }
           args.push(
             "-lc",

@@ -93,7 +93,7 @@ export class TargetManager {
     let isWindows: boolean = format === "coff" || format === "exe" || format === "dll" || format === "mingw";
     let isDarwin: boolean = format === "macho" || format === "dylib";
     let isLinux: boolean = !isWasm && !isWindows && !isDarwin;
-    let isShared: boolean = format === "so" || format === "dll" || format === "dylib" || format === "node";
+    let isShared: boolean = format === "so" || format === "dll" || format === "dylib" || format === "node" || format === "napi";
 
     let linkerFlavor: string = "link_elf";
     if (isWasm) linkerFlavor = "link_wasm";
@@ -151,6 +151,30 @@ export class TargetManager {
             outputFile
           ];
           return staticArgs;
+        }
+
+        if (targetInfo.linkMode === "standalone") {
+          let standaloneArgs: string[] = [
+            "-pie",
+            "-dynamic-linker",
+            "/lib64/ld-linux-x86-64.so.2",
+            crt1,
+            crti,
+            objFile,
+            "-L" + crtDir,
+            "-Bstatic",
+            "-lstdc++",
+            "-lgcc",
+            "-lgcc_eh",
+            "-Bdynamic",
+            "-lc",
+            "-lm",
+            "-lpthread",
+            crtn,
+            "-o",
+            outputFile
+          ];
+          return standaloneArgs;
         }
 
         let defaultArgs: string[] = [

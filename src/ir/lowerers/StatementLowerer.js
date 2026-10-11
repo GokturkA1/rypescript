@@ -818,7 +818,8 @@ export class StatementLowerer {
 
         this.builder.emitBlockLabel(condBlock);
         this.builder.hasTerminated = false;
-        const cond = this.lowerExpression(stmt.test);
+        const rawCond = this.lowerExpression(stmt.test);
+        const cond = this.coerceType(rawCond, "i1");
         this.builder.emitBranchConditional(cond.ssa, bodyBlock, exitBlock);
 
         this.builder.emitBlockLabel(bodyBlock);
@@ -862,7 +863,8 @@ export class StatementLowerer {
 
         this.builder.emitBlockLabel(condBlock);
         this.builder.hasTerminated = false;
-        const cond = this.lowerExpression(stmt.test);
+        const rawDoCond = this.lowerExpression(stmt.test);
+        const cond = this.coerceType(rawDoCond, "i1");
         this.builder.emitBranchConditional(cond.ssa, bodyBlock, exitBlock);
 
         this.builder.emitBlockLabel(exitBlock);
@@ -999,7 +1001,8 @@ export class StatementLowerer {
           }
         }
 
-        const cond = this.lowerExpression(stmt.test);
+        const rawCond = this.lowerExpression(stmt.test);
+        const cond = this.coerceType(rawCond, "i1");
         const thenBlock = this.builder.nextBlock("then");
         const elseBlock = stmt.alternate ? this.builder.nextBlock("else") : null;
         const mergeBlock = this.builder.nextBlock("merge");

@@ -6,6 +6,7 @@ import { dirname, basename, extname, join, normalize } from "../std/path.ts";
 import { println, eprintln } from "../std/io.ts";
 import { Process } from "../std/process.ts";
 import { DecoratorParser } from "./DecoratorParser.ts";
+import { ASTDoc, ASTNode } from "./ASTNode.ts";
 
 export declare function oxc_parse(filePath: pointer, sourceText: pointer): pointer;
 export declare function oxc_free_string(ptr: pointer): void;
@@ -141,133 +142,6 @@ export class ResolveResult {
 }
 
 export class ModuleResolver {
-  static extractImportsFromOxcJson(jsonStr: string, outImports: string[]): number {
-    let importCount: number = 0;
-    let pos: number = 0;
-    let len: number = jsonStr.length;
-
-    let target: string = "\"ImportDeclaration\"";
-    let tLen: number = target.length;
-    let srcKey: string = "\"source\":";
-    let sLen: number = srcKey.length;
-    let valKey: string = "\"value\":\"";
-    let vLen: number = valKey.length;
-
-    let importIdx: number = -1;
-    let srcIdx: number = -1;
-    let valIdx: number = -1;
-    let limit: number = 0;
-    let vLimit: number = 0;
-    let endQuote: number = 0;
-    let match: boolean = false;
-    let i: number = 0;
-    let j: number = 0;
-
-    while (pos < len && importCount < outImports.length) {
-      importIdx = -1;
-      for (i = pos; i <= len - tLen; i++) {
-        match = true;
-        for (j = 0; j < tLen; j++) {
-          if (jsonStr.charCodeAt(i + j) !== target.charCodeAt(j)) {
-            match = false;
-            break;
-          }
-        }
-        if (match) {
-          importIdx = i;
-          break;
-        }
-      }
-
-      if (importIdx === -1) break;
-
-      srcIdx = -1;
-      limit = importIdx + 10000;
-      if (limit > len - sLen) limit = len - sLen;
-
-      for (i = importIdx + tLen; i < limit; i++) {
-        match = true;
-        for (j = 0; j < sLen; j++) {
-          if (jsonStr.charCodeAt(i + j) !== srcKey.charCodeAt(j)) {
-            match = false;
-            break;
-          }
-        }
-        if (match) {
-          srcIdx = i;
-          break;
-        }
-      }
-
-      if (srcIdx !== -1) {
-        valIdx = -1;
-        vLimit = srcIdx + 200;
-        if (vLimit > len - vLen) vLimit = len - vLen;
-
-        for (i = srcIdx + sLen; i < vLimit; i++) {
-          match = true;
-          for (j = 0; j < vLen; j++) {
-            if (jsonStr.charCodeAt(i + j) !== valKey.charCodeAt(j)) {
-              match = false;
-              break;
-            }
-          }
-          if (match) {
-            valIdx = i + vLen;
-            break;
-          }
-        }
-
-        if (valIdx !== -1) {
-          endQuote = valIdx;
-          while (endQuote < len && jsonStr.charCodeAt(endQuote) !== 34) { // '"'
-            endQuote = endQuote + 1;
-          }
-          let specifier: string = jsonStr.slice(valIdx, endQuote);
-          outImports[importCount] = specifier;
-          importCount = importCount + 1;
-          pos = endQuote;
-        } else {
-          pos = srcIdx + sLen;
-        }
-      } else {
-        pos = importIdx + tLen;
-      }
-    }
-
-    return importCount;
-  }
-
-  static hasSyntaxErrors(jsonStr: string): boolean {
-    let errKey: string = "\"errors\":[";
-    let idx: number = -1;
-    let len: number = jsonStr.length;
-    let kLen: number = errKey.length;
-    let match: boolean = false;
-    let j: number = 0;
-
-    for (let i: number = 0; i <= len - kLen; i++) {
-      match = true;
-      for (j = 0; j < kLen; j++) {
-        if (jsonStr.charCodeAt(i + j) !== errKey.charCodeAt(j)) {
-          match = false;
-          break;
-        }
-      }
-      if (match) {
-        idx = i + kLen;
-        break;
-      }
-    }
-
-    if (idx !== -1 && idx < len) {
-      if (jsonStr.charCodeAt(idx) !== 93) { // ']'
-        return true;
-      }
-    }
-    return false;
-  }
-
   static resolve(entryFile: string): ResolveResult {
     let result = new ResolveResult();
     let normalizedEntry: string = normalize(entryFile);
@@ -305,54 +179,68 @@ export class ModuleResolver {
 
     let jsonStr: string = resPtr as string;
 
-    if (ModuleResolver.hasSyntaxErrors(jsonStr)) {
-      eprintln("[ModuleResolver] Syntax Hatası: " + basename(currentPath));
+    let astDoc = new ASTDoc(jsonStr);
+    if (astDoc.root === null) {
+      eprintln("[ModuleResolver] JSON ayrıştırma hatası: " + currentPath);
       oxc_free_string(resPtr);
       Process.exit(1);
     }
 
-    let dir: string = dirname(currentPath);
-    let importBuf: string[] = [
-      "", "", "", "", "", "", "", "",
-      "", "", "", "", "", "", "", "",
-      "", "", "", "", "", "", "", "",
-      "", "", "", "", "", "", "", "",
-      "", "", "", "", "", "", "", "",
-      "", "", "", "", "", "", "", "",
-      "", "", "", "", "", "", "", "",
-      "", "", "", "", "", "", "", ""
-    ];
-    let importCount: number = ModuleResolver.extractImportsFromOxcJson(jsonStr, importBuf);
+    let errs = astDoc.root.get("errors");
+    if (errs !== null && errs.size() > 0) {
+      eprintln("[ModuleResolver] Syntax Hatası: " + basename(currentPath));
+      astDoc.dispose();
+      oxc_free_string(resPtr);
+      Process.exit(1);
+    }
 
-    for (let i: number = 0; i < importCount; i++) {
-      let specifier: string = importBuf[i];
-      let targetFile: string = join(dir, specifier);
+    let prog = astDoc.root.get("program");
+    if (prog !== null) {
+      let body = prog.get("body");
+      if (body !== null) {
+        let count: number = body.size();
+        let dir: string = dirname(currentPath);
 
-      if (specifier.length > 2 && specifier.slice(specifier.length - 2, specifier.length) === ".h") {
-        result.addHeaderFile(targetFile);
-        continue;
-      }
+        for (let i: number = 0; i < count; i++) {
+          let stmt = body.at(i);
+          if (stmt === null) continue;
+          let t: string = stmt.getString("type");
+          if (t === "ImportDeclaration") {
+            let srcNode = stmt.get("source");
+            if (srcNode === null) continue;
+            let specifier: string = srcNode.getString("value");
+            let targetFile: string = join(dir, specifier);
 
-      let isSo: boolean = specifier.length > 3 && specifier.slice(specifier.length - 3, specifier.length) === ".so";
-      let isA: boolean = specifier.length > 2 && specifier.slice(specifier.length - 2, specifier.length) === ".a";
-      let isDylib: boolean = specifier.length > 6 && specifier.slice(specifier.length - 6, specifier.length) === ".dylib";
+            if (specifier.length > 2 && specifier.slice(specifier.length - 2, specifier.length) === ".h") {
+              result.addHeaderFile(targetFile);
+              continue;
+            }
 
-      if (isSo || isA || isDylib) {
-        result.addNativeLib(targetFile);
-        continue;
-      }
+            let isSo: boolean = specifier.length > 3 && specifier.slice(specifier.length - 3, specifier.length) === ".so";
+            let isA: boolean = specifier.length > 2 && specifier.slice(specifier.length - 2, specifier.length) === ".a";
+            let isDylib: boolean = specifier.length > 6 && specifier.slice(specifier.length - 6, specifier.length) === ".dylib";
 
-      let ext: string = extname(targetFile);
-      if (ext !== ".ts" && ext !== ".js") {
-        if (File.exists(targetFile + ".ts")) {
-          targetFile = targetFile + ".ts";
-        } else if (File.exists(targetFile + ".js")) {
-          targetFile = targetFile + ".js";
+            if (isSo || isA || isDylib) {
+              result.addNativeLib(targetFile);
+              continue;
+            }
+
+            let ext: string = extname(targetFile);
+            if (ext !== ".ts" && ext !== ".js") {
+              if (File.exists(targetFile + ".ts")) {
+                targetFile = targetFile + ".ts";
+              } else if (File.exists(targetFile + ".js")) {
+                targetFile = targetFile + ".js";
+              }
+            }
+
+            ModuleResolver.visit(targetFile, entryFile, result);
+          }
         }
       }
-
-      ModuleResolver.visit(targetFile, entryFile, result);
     }
+
+    astDoc.dispose();
 
     let baseName: string = basename(currentPath);
     let isEntry: boolean = strEquals(currentPath, entryFile);
