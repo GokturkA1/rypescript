@@ -66,16 +66,36 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm llvm-dev libmlir-dev liblld-dev zlib1g-dev libzstd-dev libxml2-dev
-          LLVM_CFG="$(command -v llvm-config || find /usr/bin -maxdepth 1 -name 'llvm-config-*' | sort -V | tail -n 1)"
+          VER="$(apt-cache pkgnames | grep -E '^libmlir-[0-9]+-dev$' | sed -E 's/^libmlir-([0-9]+)-dev$/\1/' | sort -n | tail -n 1)"
+          if [ -z "$VER" ]; then
+            echo "Hata: apt-cache içinde sürümlü libmlir-*-dev bulunamadı."
+            exit 1
+          fi
+          echo "Seçilen LLVM/MLIR sürümü: ${VER}"
+          sudo apt-get install -y \
+            "clang-${VER}" "lld-${VER}" "llvm-${VER}" "llvm-${VER}-dev" \
+            "libmlir-${VER}-dev" "liblld-${VER}-dev" \
+            zlib1g-dev libzstd-dev libxml2-dev
+          LLVM_CFG="$(command -v "llvm-config-${VER}" || command -v llvm-config)"
           LLVM_LIBDIR="$("$LLVM_CFG" --libdir)"
-          MLIR_SO="$(find "$LLVM_LIBDIR" /usr/lib /usr/local/lib -maxdepth 2 -name 'libMLIR-C.so*' 2>/dev/null | head -n 1 || true)"
-          LLVM_SO="$(find "$LLVM_LIBDIR" /usr/lib /usr/local/lib -maxdepth 2 \( -name 'libLLVM.so' -o -name 'libLLVM-[0-9]*.so' \) 2>/dev/null | sort -V | tail -n 1 || true)"
+          MLIR_SO="$(find "$LLVM_LIBDIR" /usr/lib/x86_64-linux-gnu /usr/lib -maxdepth 2 -name 'libMLIR-C.so*' 2>/dev/null | sort -V | head -n 1 || true)"
+          LLVM_SO="$(find "$LLVM_LIBDIR" /usr/lib/x86_64-linux-gnu /usr/lib -maxdepth 2 \( -name "libLLVM-${VER}.so" -o -name 'libLLVM.so' -o -name 'libLLVM-[0-9]*.so' \) 2>/dev/null | sort -V | tail -n 1 || true)"
+          echo "LLVM_VER=${VER}" >> "$GITHUB_ENV"
           echo "LLVM_CONFIG=$LLVM_CFG" >> "$GITHUB_ENV"
+          echo "CXX=clang++-${VER}" >> "$GITHUB_ENV"
           echo "LLVM_LIB_DIR=$LLVM_LIBDIR" >> "$GITHUB_ENV"
-          if [ -n "$MLIR_SO" ]; then echo "RYPESCRIPT_MLIR_LIB=$MLIR_SO" >> "$GITHUB_ENV"; fi
-          if [ -n "$LLVM_SO" ]; then echo "RYPESCRIPT_LLVM_LIB=$LLVM_SO" >> "$GITHUB_ENV"; fi
+          echo "LLVM_LIB_NAME=LLVM-${VER}" >> "$GITHUB_ENV"
+          mkdir -p "${GITHUB_WORKSPACE}/bin"
+          if [ -n "$MLIR_SO" ]; then
+            echo "RYPESCRIPT_MLIR_LIB=$MLIR_SO" >> "$GITHUB_ENV"
+            ln -sf "$MLIR_SO" "${GITHUB_WORKSPACE}/bin/libMLIR-C.so"
+          fi
+          if [ -n "$LLVM_SO" ]; then
+            echo "RYPESCRIPT_LLVM_LIB=$LLVM_SO" >> "$GITHUB_ENV"
+            ln -sf "$LLVM_SO" "${GITHUB_WORKSPACE}/bin/libLLVM-${VER}.so"
+          fi
           echo "LD_LIBRARY_PATH=${GITHUB_WORKSPACE}/bin:${LLVM_LIBDIR}" >> "$GITHUB_ENV"
+          echo "MLIR_SO=${MLIR_SO:-MISSING} LLVM_SO=${LLVM_SO:-MISSING} LLVM_LIBDIR=${LLVM_LIBDIR}"
 
       - name: Cache Cargo & oxc-parser target
         uses: actions/cache@v4
@@ -177,11 +197,34 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang lld llvm llvm-dev libmlir-dev liblld-dev zlib1g-dev libzstd-dev libxml2-dev
-          LLVM_CFG="$(command -v llvm-config || find /usr/bin -maxdepth 1 -name 'llvm-config-*' | sort -V | tail -n 1)"
+          VER="$(apt-cache pkgnames | grep -E '^libmlir-[0-9]+-dev$' | sed -E 's/^libmlir-([0-9]+)-dev$/\1/' | sort -n | tail -n 1)"
+          if [ -z "$VER" ]; then
+            echo "Hata: apt-cache içinde sürümlü libmlir-*-dev bulunamadı."
+            exit 1
+          fi
+          echo "Seçilen LLVM/MLIR sürümü: ${VER}"
+          sudo apt-get install -y \
+            "clang-${VER}" "lld-${VER}" "llvm-${VER}" "llvm-${VER}-dev" \
+            "libmlir-${VER}-dev" "liblld-${VER}-dev" \
+            zlib1g-dev libzstd-dev libxml2-dev
+          LLVM_CFG="$(command -v "llvm-config-${VER}" || command -v llvm-config)"
           LLVM_LIBDIR="$("$LLVM_CFG" --libdir)"
+          MLIR_SO="$(find "$LLVM_LIBDIR" /usr/lib/x86_64-linux-gnu /usr/lib -maxdepth 2 -name 'libMLIR-C.so*' 2>/dev/null | sort -V | head -n 1 || true)"
+          LLVM_SO="$(find "$LLVM_LIBDIR" /usr/lib/x86_64-linux-gnu /usr/lib -maxdepth 2 \( -name "libLLVM-${VER}.so" -o -name 'libLLVM.so' -o -name 'libLLVM-[0-9]*.so' \) 2>/dev/null | sort -V | tail -n 1 || true)"
+          echo "LLVM_VER=${VER}" >> "$GITHUB_ENV"
           echo "LLVM_CONFIG=$LLVM_CFG" >> "$GITHUB_ENV"
+          echo "CXX=clang++-${VER}" >> "$GITHUB_ENV"
           echo "LLVM_LIB_DIR=$LLVM_LIBDIR" >> "$GITHUB_ENV"
+          echo "LLVM_LIB_NAME=LLVM-${VER}" >> "$GITHUB_ENV"
+          mkdir -p "${GITHUB_WORKSPACE}/bin"
+          if [ -n "$MLIR_SO" ]; then
+            echo "RYPESCRIPT_MLIR_LIB=$MLIR_SO" >> "$GITHUB_ENV"
+            ln -sf "$MLIR_SO" "${GITHUB_WORKSPACE}/bin/libMLIR-C.so"
+          fi
+          if [ -n "$LLVM_SO" ]; then
+            echo "RYPESCRIPT_LLVM_LIB=$LLVM_SO" >> "$GITHUB_ENV"
+            ln -sf "$LLVM_SO" "${GITHUB_WORKSPACE}/bin/libLLVM-${VER}.so"
+          fi
           echo "LD_LIBRARY_PATH=${GITHUB_WORKSPACE}/bin:${LLVM_LIBDIR}" >> "$GITHUB_ENV"
 
       - name: Download Stage 1 & native artifacts

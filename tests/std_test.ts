@@ -75,7 +75,7 @@ export function main(args: string[]): i32 {
   // -----------------------------------------------------------------
   console.log("\n[2/4] std/fs.ts testleri yürütülüyor...");
   {
-    let testFilePath = "playground/tmp_std_test.txt";
+    let testFilePath = "bin/tmp_std_test.txt";
     let fileContent = "RypeScript Standart Kütüphane FS Modülü\nİkinci Satır: Başarıyla Yazıldı.\n";
 
     // Dosyaya yazma
@@ -84,7 +84,7 @@ export function main(args: string[]): i32 {
 
     // Varlık kontrolü
     assert(File.exists(testFilePath) === true, "File.exists mevcut dosya için true dönmeli");
-    assert(File.exists("playground/kesinlikle_yok_olan_dosya_xyz123.tmp") === false, "File.exists var olmayan dosya için false dönmeli");
+    assert(File.exists("bin/kesinlikle_yok_olan_dosya_xyz123.tmp") === false, "File.exists var olmayan dosya için false dönmeli");
 
     // Dosyadan okuma
     let readRes = File.readText(testFilePath);
