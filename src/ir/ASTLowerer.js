@@ -33,6 +33,7 @@ export class ASTLowerer {
     this.asyncTaskContexts = new Map();
 
     this.scopeStack = [];
+    this.activeDeferrals = new Set();
     this.closureRegistry = new Map();
     this.thunkRegistry = new Map();
     this.requiredItables = new Map();
@@ -182,17 +183,31 @@ export class ASTLowerer {
 
     // Erken return ile blok zaten sonlandıysa tekrar kod üretme
     if (!this.builder.hasTerminated) {
-      // 0. finally (defer) bloklarını ters sırada (LIFO) çalıştır
-      for (let i = (scope.deferrals || []).length - 1; i >= 0; i--) {
-        this.lowerStatement(scope.deferrals[i]);
+      // 0. try kapsamından çıkarken önceki jmp_buf işaretçisini defer/finally ÖNCESİNDE geri yükle
+      // (finally içinde throw olursa kendi try/catch'ine değil dış kapsama gitsin!)
+      for (let i = (scope.jmpBufRestores || []).length - 1; i >= 0; i--) {
+        const jb = scope.jmpBufRestores[i];
+        this.builder.store(jb.gJmpBufAddr, jb.prevJmpBuf);
       }
 
-      // 1. using ile tanımlanan kaynakları ters sırada (LIFO) dispose et
+      // 1. finally (defer) bloklarını ters sırada (LIFO) ve özyineleme korumasıyla çalıştır
+      for (let i = (scope.deferrals || []).length - 1; i >= 0; i--) {
+        const defNode = scope.deferrals[i];
+        if (this.activeDeferrals.has(defNode)) continue;
+        this.activeDeferrals.add(defNode);
+        try {
+          this.lowerStatement(defNode);
+        } finally {
+          this.activeDeferrals.delete(defNode);
+        }
+      }
+
+      // 2. using ile tanımlanan kaynakları ters sırada (LIFO) dispose et
       for (let i = scope.disposables.length - 1; i >= 0; i--) {
         const d = scope.disposables[i];
         this.emitDispose(d);
       }
-      // 2. Kalan genel heap tahsislerini serbest bırak
+      // 3. Kalan genel heap tahsislerini serbest bırak
       for (const ptr of scope.heapAllocations) {
         if (!scope.transferred.has(ptr)) {
           this.builder.emitFree(ptr);
@@ -255,12 +270,27 @@ export class ASTLowerer {
     for (let i = this.scopeStack.length - 1; i >= 0; i--) {
       const scope = this.scopeStack[i];
 
-      // Erken return sırasında bekleyen tüm finally bloklarını çalıştır ve temizle
-      for (let j = (scope.deferrals || []).length - 1; j >= 0; j--) {
-        this.lowerStatement(scope.deferrals[j]);
+      // 0. Erken return sırasında rts_current_jmpbuf işaretçisini defer/finally ÖNCESİNDE geri yükle
+      for (let j = (scope.jmpBufRestores || []).length - 1; j >= 0; j--) {
+        const jb = scope.jmpBufRestores[j];
+        this.builder.store(jb.gJmpBufAddr, jb.prevJmpBuf);
       }
-      scope.deferrals = [];
 
+      // 1. Bekleyen tüm finally bloklarını özyineleme korumasıyla çalıştır
+      // Not: scope.deferrals kalıcı olarak temizlenmez; diğer CFG dalları da aynı defer bloğunu görmelidir!
+      for (let j = (scope.deferrals || []).length - 1; j >= 0; j--) {
+        const defNode = scope.deferrals[j];
+        if (this.activeDeferrals.has(defNode)) continue;
+        this.activeDeferrals.add(defNode);
+        try {
+          this.lowerStatement(defNode);
+        } finally {
+          this.activeDeferrals.delete(defNode);
+        }
+        if (this.builder.hasTerminated) return;
+      }
+
+      if (this.builder.hasTerminated) return;
       for (let j = scope.disposables.length - 1; j >= 0; j--) {
         const d = scope.disposables[j];
         if (!scope.transferred.has(d.ptr)) {
@@ -281,9 +311,23 @@ export class ASTLowerer {
       const scope = this.scopeStack[i];
       if (!scope) continue;
 
-      // 0. finally (defer) bloklarını ters sırada (LIFO) çalıştır
+      // 0. break/continue ile try kapsamından çıkarken rts_current_jmpbuf defer ÖNCESİNDE geri yükle
+      for (let j = (scope.jmpBufRestores || []).length - 1; j >= 0; j--) {
+        const jb = scope.jmpBufRestores[j];
+        this.builder.store(jb.gJmpBufAddr, jb.prevJmpBuf);
+      }
+
+      // 1. finally (defer) bloklarını ters sırada (LIFO) ve özyineleme korumasıyla çalıştır
       for (let j = (scope.deferrals || []).length - 1; j >= 0; j--) {
-        this.lowerStatement(scope.deferrals[j]);
+        const defNode = scope.deferrals[j];
+        if (this.activeDeferrals.has(defNode)) continue;
+        this.activeDeferrals.add(defNode);
+        try {
+          this.lowerStatement(defNode);
+        } finally {
+          this.activeDeferrals.delete(defNode);
+        }
+        if (this.builder.hasTerminated) return;
       }
 
       // 1. using ile tanımlanan kaynakları ters sırada (LIFO) dispose et
@@ -529,7 +573,7 @@ export class ASTLowerer {
                 initVal = Boolean(decl.init.value);
               } else if (decl.init.type === "NumericLiteral" || (decl.init.type === "Literal" && typeof decl.init.value === "number")) {
                 const raw = decl.init.raw || String(decl.init.value);
-                const isInt = !raw.includes(".") && Number.isInteger(decl.init.value);
+                const isInt = !raw.includes(".") && !raw.includes("e") && !raw.includes("E") && Number.isInteger(decl.init.value);
                 if (!decl.id.typeAnnotation) type = isInt ? "i64" : "f64";
                 initVal = decl.init.value;
               } else if (decl.init.type === "StringLiteral" || (decl.init.type === "Literal" && typeof decl.init.value === "string")) {
@@ -752,6 +796,7 @@ export class ASTLowerer {
         const structRetName = this.getStructName(effectiveRetNode);
         const enumRetName = this.getEnumName(effectiveRetNode);
         const isRetString = this.isStringType(effectiveRetNode);
+        const isRetUnion = this.isUnionType(effectiveRetNode);
         const isRetFn = this.isFunctionType(effectiveRetNode);
         const retFnSig = isRetFn ? this.extractFunctionType(effectiveRetNode) : null;
 
@@ -841,7 +886,7 @@ export class ASTLowerer {
 
         const declSig = retType === "none" ? `(${paramTypes.join(", ")})` : `(${paramTypes.join(", ")}) -> ${retType}`;
         const mlirType = `(${paramTypes.join(", ")}) -> ${retType === "none" ? "()" : retType}`;
-        const fnMeta = { isAsync, isDeclare, innerRetType, retType, structRetName, enumRetName, isRetString, isRetFn, retFnSig, typePredicate, params, paramTypes, mlirType, declSig, isClosure: Boolean(node.isClosure), taskContextMeta, exportAlias: node.exportAlias || null, hasRest, restElemType };
+        const fnMeta = { isAsync, isDeclare, innerRetType, retType, structRetName, enumRetName, isRetString, isRetUnion, isRetFn, retFnSig, typePredicate, params, paramTypes, mlirType, declSig, isClosure: Boolean(node.isClosure), taskContextMeta, exportAlias: node.exportAlias || null, hasRest, restElemType };
         this.functionRegistry.set(funcName, fnMeta);
         if (node === userMainNode) {
           userMainMeta = fnMeta;
@@ -852,6 +897,8 @@ export class ASTLowerer {
         }
       }
     }
+
+    this.classLowerer.registerVCallRouters();
 
     for (const cls of this.classList) {
       this.lowerClassMethods(cls.node);
@@ -872,7 +919,7 @@ export class ASTLowerer {
 
     const isWasm = Boolean(this.builder.targetInfo?.isWasm);
     const isWindows = Boolean(this.builder.targetInfo?.isWindows);
-    const takesNoArgs = isWasm || isWindows;
+    const takesNoArgs = isWasm || (isWindows && this.builder.targetInfo?.linkerFlavor === "link_coff");
     const mainHeader = takesNoArgs ? "func.func @main() -> i32" : "func.func @main(%argc: i32, %argv: !llvm.ptr) -> i32";
 
     this.builder.block(mainHeader, () => {
@@ -1745,6 +1792,10 @@ export class ASTLowerer {
     }
   }
 
+  registerVCallRouters() {
+    this.classLowerer.registerVCallRouters();
+  }
+
   emitVCallRouters() {
     this.classLowerer.emitVCallRouters();
   }
@@ -2015,6 +2066,7 @@ export class ASTLowerer {
 
       // 1. İç mantık fonksiyonu (@__async_inner_*)
       this.builder.block(`func.func @${innerName}(${paramStrings.join(", ")})${innerSig}`, () => {
+        this.builder.hasTerminated = false;
         this.enterScope(true, innerRetType);
         const prevSyms = new Map(this.symbolTable);
 
@@ -2052,6 +2104,7 @@ export class ASTLowerer {
 
       // 2. pthread runner fonksiyonu (@__async_runner_*)
       this.builder.block(`func.func @${runnerName}(%arg_ctx: !llvm.ptr) -> !llvm.ptr`, () => {
+        this.builder.hasTerminated = false;
         const callArgs = [];
         for (let i = 0; i < params.length; i++) {
           const p = params[i];
@@ -2319,15 +2372,22 @@ export class ASTLowerer {
   }
 
   generateCHeader(headerGuard = "RYPESCRIPT_H") {
-    return HeaderGenerator.generateCHeader(this, headerGuard);
+    return HeaderGenerator.generateCHeader({
+      structRegistry: this.structRegistry,
+      enumRegistry: this.enumRegistry,
+      functionRegistry: this.functionRegistry,
+      exportedFunctionNames: this.exportedFunctionNames,
+      usedFeatures: this.builder?.usedFeatures,
+      headerGuard,
+    });
   }
 
   cTypeToMlir(cType) {
-    return HeaderGenerator.cTypeToMlir(cType);
+    return HeaderGenerator.cTypeToMlir(cType, this.builder?.targetInfo || null);
   }
 
   loadCHeader(headerFilePath) {
-    return HeaderGenerator.loadCHeader(this, headerFilePath);
+    return HeaderGenerator.loadCHeader(headerFilePath, this.functionRegistry, this.builder);
   }
 }
 

@@ -1,6 +1,7 @@
 // src/engine/TargetManager.js
 import fs, { existsSync } from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 
 /**
  * Cross-Compile ve Target Triplet Motoru.
@@ -9,7 +10,9 @@ import path from "node:path";
  * bağlayıcı parametrelerini belirler.
  */
 export class TargetManager {
-  static HOST_TRIPLE = "x86_64-pc-linux-gnu";
+  static HOST_TRIPLE = process.platform === "win32"
+    ? "x86_64-w64-windows-gnu"
+    : "x86_64-pc-linux-gnu";
 
   /**
    * Triplet dizesini bileşenlerine ayırır.
@@ -76,16 +79,17 @@ export class TargetManager {
     const linkMode = options.linkMode || "dynamic";
 
     if (isJIT) {
+      const isWinHost = process.platform === "win32";
       return {
         triple: this.HOST_TRIPLE,
         tripleWithNull: this.HOST_TRIPLE + "\0",
         arch: "x86_64",
-        os: "linux",
-        env: "gnu",
+        os: isWinHost ? "windows" : "linux",
+        env: isWinHost ? "gnu" : "gnu",
         format: "jit",
         linkMode: "dynamic",
-        isWindows: false,
-        isLinux: true,
+        isWindows: isWinHost,
+        isLinux: !isWinHost,
         isWasm: false,
         isDarwin: false,
         isShared: false,
@@ -117,10 +121,12 @@ export class TargetManager {
           targetTriple = "wasm32-unknown-unknown";
           break;
         case "exe":
-        case "coff":
-          targetTriple = "x86_64-pc-windows-msvc";
-          break;
         case "dll":
+          targetTriple = process.platform === "win32"
+            ? this.HOST_TRIPLE
+            : "x86_64-pc-windows-msvc";
+          break;
+        case "coff":
           targetTriple = "x86_64-pc-windows-msvc";
           break;
         case "mingw":
@@ -257,6 +263,84 @@ export class TargetManager {
     return null;
   }
 
+  static findMinGWGccDir(msysRoot) {
+    const baseDirs = [
+      path.join(msysRoot, "lib/gcc/x86_64-w64-mingw32"),
+      path.join(msysRoot, "lib/gcc"),
+    ];
+    for (const base of baseDirs) {
+      if (existsSync(base)) {
+        try {
+          const entries = fs.readdirSync(base);
+          entries.sort().reverse();
+          for (const entry of entries) {
+            const cand = path.join(base, entry);
+            if (existsSync(path.join(cand, "crtbegin.o"))) {
+              return cand.replace(/\\/g, "/");
+            }
+          }
+        } catch (e) {}
+      }
+    }
+    return null;
+  }
+
+  static resolveWindowsNodeImportLib(msysRoot) {
+    const envLib = process.env.RYPESCRIPT_NODE_LIB;
+    if (envLib && existsSync(envLib)) {
+      return envLib.replace(/\\/g, "/");
+    }
+
+    const candidates = [
+      path.resolve(process.cwd(), "bin/libnode.a"),
+      path.resolve(process.cwd(), "bin/node.lib"),
+      path.join(path.dirname(process.execPath), "node.lib"),
+      path.join(path.dirname(process.execPath), "libnode.a"),
+    ];
+    for (const c of candidates) {
+      if (existsSync(c)) {
+        return c.replace(/\\/g, "/");
+      }
+    }
+
+    const objdump = path.join(msysRoot, "bin/llvm-objdump.exe");
+    const dlltool = path.join(msysRoot, "bin/llvm-dlltool.exe");
+    if (!existsSync(objdump) || !existsSync(dlltool) || !existsSync(process.execPath)) {
+      return null;
+    }
+
+    try {
+      const dump = execFileSync(objdump, ["-p", process.execPath], {
+        encoding: "utf8",
+        maxBuffer: 64 * 1024 * 1024,
+      });
+      const napiSyms = new Set();
+      for (const line of dump.split(/\r?\n/)) {
+        const m = line.match(/\b(napi_[A-Za-z0-9_]+)\b/);
+        if (m) napiSyms.add(m[1]);
+      }
+      if (napiSyms.size === 0) return null;
+
+      const binDir = path.resolve(process.cwd(), "bin");
+      if (!existsSync(binDir)) fs.mkdirSync(binDir, { recursive: true });
+      const defPath = path.join(binDir, "node_napi.def");
+      const libPath = path.join(binDir, "libnode.a");
+      const defContent = [
+        `LIBRARY ${path.basename(process.execPath)}`,
+        "EXPORTS",
+        ...Array.from(napiSyms).sort().map((s) => `  ${s}`),
+        "",
+      ].join("\n");
+      fs.writeFileSync(defPath, defContent, "utf8");
+      execFileSync(dlltool, ["-d", defPath, "-l", libPath, "-m", "i386:x86-64"], {
+        stdio: "pipe",
+      });
+      return existsSync(libPath) ? libPath.replace(/\\/g, "/") : null;
+    } catch {
+      return null;
+    }
+  }
+
   /**
    * Hedef platforma özel LLD bağlayıcı (linker) argümanlarını üretir.
    */
@@ -323,9 +407,14 @@ export class TargetManager {
         args.push(objFile);
 
         if (isBuildingRypec) {
-          const bridgeObj = path.resolve(process.cwd(), "bridge.o");
-          if (existsSync(bridgeObj)) {
-            args.push(bridgeObj);
+          const bridgeSo = path.resolve(process.cwd(), "bin/librypescript_bridge.so");
+          const bridgeA = path.resolve(process.cwd(), "bin/librypescript_bridge.a");
+          if (linkMode === "dynamic") {
+            if (existsSync(bridgeSo)) args.push(bridgeSo);
+          } else if (existsSync(bridgeA)) {
+            args.push(bridgeA);
+          } else if (existsSync(bridgeSo)) {
+            args.push(bridgeSo);
           }
 
           if (linkMode === "dynamic") {
@@ -470,7 +559,9 @@ export class TargetManager {
 
     // 2. WebAssembly Linker (wasm-ld)
     if (linkerFlavor === "link_wasm") {
+      const threadFlag = process.platform === "win32" ? ["--threads=1"] : [];
       return [
+        ...threadFlag,
         objFile,
         "-o", outputFile,
         "--no-entry",
@@ -481,8 +572,10 @@ export class TargetManager {
 
     // 3. Windows PE/COFF Linker (lld-link)
     if (linkerFlavor === "link_coff") {
+      const threadFlag = process.platform === "win32" ? ["/threads:1"] : [];
       if (isShared || format === "dll") {
         return [
+          ...threadFlag,
           objFile,
           `/out:${outputFile}`,
           "/dll",
@@ -490,6 +583,7 @@ export class TargetManager {
         ];
       }
       return [
+        ...threadFlag,
         objFile,
         `/out:${outputFile}`,
         "/entry:main",
@@ -503,7 +597,102 @@ export class TargetManager {
       const archFlag = targetInfo.arch === "i686" || targetInfo.arch === "i386" ? "i386pe" : "i386pep";
       const extraLibDirs = options.extraLibDirs || [];
       const extraLibs = options.extraLibs || [];
+
+      const msysRoot = (process.env.MSYS2_UCRT64_ROOT || "C:/msys64/ucrt64").replace(/\\/g, "/");
+      const msysLibDir = `${msysRoot}/lib`;
+      const msysTargetLibDir = `${msysRoot}/x86_64-w64-mingw32/lib`;
+      const msysGccDir = process.platform === "win32" ? this.findMinGWGccDir(msysRoot) : null;
+      const hasUcrtCrt = process.platform === "win32" && existsSync(`${msysLibDir}/crt2.o`);
+
+      if (hasUcrtCrt) {
+        const isNapi = format === "node" || format === "napi";
+        const isDllLike = isShared || format === "dll" || isNapi;
+        const crtObj = isDllLike ? `${msysLibDir}/dllcrt2.o` : `${msysLibDir}/crt2.o`;
+        const crtBegin = msysGccDir ? `${msysGccDir}/crtbegin.o` : null;
+        const crtEnd = msysGccDir ? `${msysGccDir}/crtend.o` : null;
+        const libDirArgs = [
+          ...extraLibDirs.map((d) => `-L${d}`),
+          ...(msysGccDir ? [`-L${msysGccDir}`] : []),
+          ...(existsSync(msysTargetLibDir) ? [`-L${msysTargetLibDir}`] : []),
+          `-L${msysLibDir}`,
+        ];
+
+        const nativeArgs = [];
+        if (options.nativeLibs && options.nativeLibs.length > 0) {
+          for (const libPath of options.nativeLibs) {
+            const base = path.basename(libPath).toLowerCase();
+            // Linux ELF bridge arşiv/obj dosyalarını Windows link_mingw'ye verme
+            if (
+              base === "bridge.o" ||
+              base === "libbridge.a" ||
+              base === "libbridge.so" ||
+              base === "librypescript_bridge.a" ||
+              base === "librypescript_bridge.so"
+            ) {
+              continue;
+            }
+            nativeArgs.push(libPath);
+          }
+        }
+        if (isNapi) {
+          const nodeImportLib = this.resolveWindowsNodeImportLib(msysRoot);
+          if (!nodeImportLib) {
+            throw new Error(
+              "[TargetManager] Windows .node (N-API) linklemek için node.lib/libnode.a bulunamadı veya üretilemedi. " +
+              "RYPESCRIPT_NODE_LIB ortam değişkeniyle import kütüphanesini belirtebilirsiniz."
+            );
+          }
+          nativeArgs.push(nodeImportLib);
+        }
+
+        // Eğer extraLibs içinde rypescript_bridge/MLIR-C/oxc_parser varsa ve bin/ altında import kütüphaneleri mevcutsa önceliklendir
+        const resolvedExtraLibs = [];
+        const binDir = path.resolve(process.cwd(), "bin").replace(/\\/g, "/");
+        for (const lib of extraLibs) {
+          const winImportLib = `${binDir}/lib${lib}.dll.a`;
+          if ((lib === "rypescript_bridge" || lib === "MLIR-C" || lib === "oxc_parser") && existsSync(winImportLib)) {
+            nativeArgs.push(winImportLib);
+          } else {
+            resolvedExtraLibs.push(lib);
+          }
+        }
+
+        const args = [
+          "-m", archFlag,
+          "--threads=1",
+          ...(isDllLike ? ["--shared", "--export-all-symbols"] : ["-Bdynamic"]),
+          "-o", outputFile,
+          ...(existsSync(crtObj) ? [crtObj] : []),
+          ...(crtBegin ? [crtBegin] : []),
+          ...libDirArgs,
+          objFile,
+          ...nativeArgs,
+          "-lmingw32",
+          "-lgcc",
+          "-lgcc_eh",
+          "-lmoldname",
+          "-lmingwex",
+          "-lucrt",
+          "-lpthread",
+          "-ladvapi32",
+          "-lshell32",
+          "-luser32",
+          "-lkernel32",
+          ...resolvedExtraLibs.map((l) => `-l${l}`),
+          "-lmingw32",
+          "-lgcc",
+          "-lgcc_eh",
+          "-lmoldname",
+          "-lmingwex",
+          "-lucrt",
+          "-lkernel32",
+          ...(crtEnd ? [crtEnd] : []),
+        ];
+        return args;
+      }
+
       const defaultDirs = [
+        `${msysLibDir}`,
         "/usr/x86_64-w64-mingw32/lib",
         "/usr/lib/gcc/x86_64-w64-mingw32",
         "/usr/lib/wine/x86_64-windows",

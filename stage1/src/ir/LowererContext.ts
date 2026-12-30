@@ -1,0 +1,211 @@
+// stage1/src/ir/LowererContext.ts
+// Paylaşılan lowering bağlamı; ASTLowerer <-> lowerers/* import döngülerini kırmak için kullanılır.
+
+import { ASTNode } from "../frontend/ASTNode.ts";
+import { MLIRBuilder, SSAValue } from "./MLIRBuilder.ts";
+import {
+  ClassRegistry,
+  SymbolTable,
+  GlobalRegistry,
+  FunctionRegistry,
+  SpawnRunnerInfo,
+  VCallRouterRegistry,
+  EnumRegistry
+} from "./LowererTypes.ts";
+import { TypeLowerer } from "./lowerers/TypeLowerer.ts";
+import { LambdaLifter } from "../frontend/LambdaLifter.ts";
+import { Monomorphizer, TypeSubstMap } from "../frontend/Monomorphizer.ts";
+
+export class UsingEntry {
+  ptrSSA: string;
+  structName: string;
+  isArena: boolean;
+  isPool: boolean;
+  isFixedBuffer: boolean;
+  next: UsingEntry;
+
+  constructor(ptrSSA: string, structName: string, isArena: boolean, isPool: boolean, isFixedBuffer: boolean) {
+    this.ptrSSA = ptrSSA;
+    this.structName = structName;
+    this.isArena = isArena;
+    this.isPool = isPool;
+    this.isFixedBuffer = isFixedBuffer;
+    this.next = null;
+  }
+}
+
+export class ScopeFrame {
+  prevJmpBufSSA: string;
+  hasJmpBufRestore: boolean;
+  usingsHead: UsingEntry;
+  parent: ScopeFrame;
+
+  constructor(parent: ScopeFrame) {
+    this.prevJmpBufSSA = "";
+    this.hasJmpBufRestore = false;
+    this.usingsHead = null;
+    this.parent = parent;
+  }
+
+  addUsing(ptrSSA: string, structName: string, isArena: boolean, isPool: boolean, isFixedBuffer: boolean): void {
+    let e = new UsingEntry(ptrSSA, structName, isArena, isPool, isFixedBuffer);
+    e.next = this.usingsHead; // LIFO sırası için başa ekle
+    this.usingsHead = e;
+  }
+}
+
+export class LowererContext {
+  builder: MLIRBuilder;
+  symbolTable: SymbolTable;
+  globals: GlobalRegistry;
+  funcRegistry: FunctionRegistry;
+  classRegistry: ClassRegistry;
+  vcallRouters: VCallRouterRegistry;
+  enums: EnumRegistry;
+  typeLowerer: TypeLowerer;
+  lambdaLifter: LambdaLifter;
+  monomorphizer: Monomorphizer;
+  activeTypeSubst: TypeSubstMap;
+  currentFunctionRetType: string;
+  currentNamespacePrefix: string;
+  currentClassName: string;
+  firstSpawnRunner: SpawnRunnerInfo;
+  scopeTop: ScopeFrame;
+
+  constructor(builder: MLIRBuilder) {
+    this.builder = builder;
+    this.symbolTable = new SymbolTable();
+    this.globals = new GlobalRegistry();
+    this.funcRegistry = new FunctionRegistry();
+    this.classRegistry = new ClassRegistry();
+    this.vcallRouters = new VCallRouterRegistry();
+    this.enums = new EnumRegistry();
+    this.typeLowerer = new TypeLowerer();
+    this.lambdaLifter = new LambdaLifter();
+    this.monomorphizer = new Monomorphizer();
+    this.activeTypeSubst = null;
+    this.currentFunctionRetType = "";
+    this.currentNamespacePrefix = "";
+    this.currentClassName = "";
+    this.firstSpawnRunner = null;
+    this.scopeTop = null;
+  }
+
+  enterScope(): void {
+    this.scopeTop = new ScopeFrame(this.scopeTop);
+  }
+
+  emitScopeCleanup(frame: ScopeFrame): void {
+    if (frame === null) return;
+    // Önce rts_current_jmpbuf geri yüklenir (deferral/finally içinde throw olursa dış catch'e gitsin)
+    if (frame.hasJmpBufRestore && frame.prevJmpBufSSA.length > 0) {
+      let gAddr = this.builder.nextSSA();
+      this.builder.emit(gAddr + " = llvm.mlir.addressof @rts_current_jmpbuf : !llvm.ptr");
+      this.builder.emit("llvm.store " + frame.prevJmpBufSSA + ", " + gAddr + " : !llvm.ptr, !llvm.ptr");
+    }
+    // LIFO sırasıyla using kaynaklarını serbest bırak
+    let u = frame.usingsHead;
+    while (u !== null) {
+      let loaded = this.builder.load(new SSAValue(u.ptrSSA, "!llvm.ptr"), "!llvm.ptr");
+      let nullPtr = this.builder.nextSSA();
+      this.builder.emit(nullPtr + " = llvm.mlir.zero : !llvm.ptr");
+      let isNonNull = this.builder.nextSSA();
+      this.builder.emit(isNonNull + ' = llvm.icmp "ne" ' + loaded.ssa + ", " + nullPtr + " : !llvm.ptr");
+      this.builder.emit("scf.if " + isNonNull + " {");
+      if (u.isArena) {
+        this.builder.emit("  func.call @rts_arena_destroy(" + loaded.ssa + ") : (!llvm.ptr) -> ()");
+      } else if (u.isPool) {
+        this.builder.emit("  func.call @rts_pool_destroy(" + loaded.ssa + ") : (!llvm.ptr) -> ()");
+      } else if (u.isFixedBuffer) {
+        this.builder.emit("  func.call @rts_fixed_buffer_destroy(" + loaded.ssa + ") : (!llvm.ptr) -> ()");
+      } else if (u.structName.length > 0) {
+        let dispFn = u.structName + "_dispose";
+        if (this.funcRegistry.get(dispFn) !== null) {
+          this.builder.emit("  func.call @" + dispFn + "(" + loaded.ssa + ") : (!llvm.ptr) -> ()");
+        } else {
+          let destFn = u.structName + "_destroy";
+          if (this.funcRegistry.get(destFn) !== null) {
+            this.builder.emit("  func.call @" + destFn + "(" + loaded.ssa + ") : (!llvm.ptr) -> ()");
+          }
+        }
+      }
+      this.builder.emit("  scf.yield");
+      this.builder.emit("}");
+      u = u.next;
+    }
+  }
+
+  exitScope(): void {
+    if (this.scopeTop === null) return;
+    let frame = this.scopeTop;
+    this.scopeTop = frame.parent;
+    if (!this.builder.hasTerminated) {
+      this.emitScopeCleanup(frame);
+    }
+  }
+
+  cleanupAllScopes(): void {
+    let curr = this.scopeTop;
+    while (curr !== null) {
+      this.emitScopeCleanup(curr);
+      curr = curr.parent;
+    }
+  }
+
+  extractMemberChainStr(node: ASTNode): string {
+    if (node === null) return "";
+    if (node.type === "Identifier") {
+      return node.name;
+    }
+    if (node.type === "MemberExpression" && !node.computed) {
+      let baseStr = this.extractMemberChainStr(node.object);
+      if (baseStr.length > 0) {
+        let prop = node.property !== null ? node.property.name : "";
+        if (prop.length > 0) {
+          return baseStr + "_" + prop;
+        }
+      }
+    }
+    return "";
+  }
+
+  registerSpawnRunner(targetFnName: string, runnerName: string, hasArg: boolean, argType: string): void {
+    let curr = this.firstSpawnRunner;
+    while (curr !== null) {
+      if (curr.targetFnName === targetFnName) return;
+      curr = curr.next;
+    }
+    let node = new SpawnRunnerInfo(targetFnName, runnerName, hasArg, argType);
+    node.next = this.firstSpawnRunner;
+    this.firstSpawnRunner = node;
+  }
+
+  // Alt sınıf (ASTLowering) tarafından override edilen dispatch kancaları
+  lowerExpression(expr: ASTNode): SSAValue {
+    return null;
+  }
+
+  lowerObjectExpression(expr: ASTNode, targetStructName: string): SSAValue {
+    return null;
+  }
+
+  ensureMonoFunction(fnName: string, typeArgsNode: ASTNode): string {
+    return fnName;
+  }
+
+  ensureMonoClass(className: string, typeArgsNode: ASTNode): string {
+    return className;
+  }
+
+  lowerCallExpression(expr: ASTNode): SSAValue {
+    return null;
+  }
+
+  lowerNew(expr: ASTNode, className: string): SSAValue {
+    return null;
+  }
+
+  tryLowerSIMDCall(expr: ASTNode): SSAValue {
+    return null;
+  }
+}

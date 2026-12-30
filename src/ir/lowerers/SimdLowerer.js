@@ -223,7 +223,14 @@ export class SimdLowerer {
       const idxSSA = this.builder.nextSSA();
       this.builder.emit(`${idxSSA} = arith.index_cast ${idxI32.ssa} : i32 to index`);
       const m = (v.type || "").match(/^vector<(\d+)x([a-z0-9]+)>$/);
+      const vecLen = m ? Number(m[1]) : 4;
       const elemType = m ? m[2] : "f32";
+      if ((expr.arguments[1]?.type === "NumericLiteral" || expr.arguments[1]?.type === "Literal") && typeof expr.arguments[1].value === "number") {
+        const litIdx = expr.arguments[1].value;
+        if (!Number.isInteger(litIdx) || litIdx < 0 || litIdx >= vecLen) {
+          throw new Error(`[SIMD] Vektör extract indeksi aralık dışında: ${litIdx} (0..${vecLen - 1})`);
+        }
+      }
       const ssa = this.builder.nextSSA();
       this.builder.emit(`${ssa} = vector.extract ${v.ssa || v.ptr}[${idxSSA}] : ${elemType} from ${v.type}`);
       if (elemType === "f32") {
@@ -246,7 +253,14 @@ export class SimdLowerer {
       let idxVal = this.lowerExpression(expr.arguments[1]);
       let val = this.lowerExpression(expr.arguments[2]);
       const m = (v.type || "").match(/^vector<(\d+)x([a-z0-9]+)>$/);
+      const vecLen = m ? Number(m[1]) : 4;
       const elemType = m ? m[2] : "f32";
+      if ((expr.arguments[1]?.type === "NumericLiteral" || expr.arguments[1]?.type === "Literal") && typeof expr.arguments[1].value === "number") {
+        const litIdx = expr.arguments[1].value;
+        if (!Number.isInteger(litIdx) || litIdx < 0 || litIdx >= vecLen) {
+          throw new Error(`[SIMD] Vektör insert indeksi aralık dışında: ${litIdx} (0..${vecLen - 1})`);
+        }
+      }
       val = this.coerceType(val, elemType);
       const idxI32 = this.coerceType(idxVal, "i32");
       const idxSSA = this.builder.nextSSA();

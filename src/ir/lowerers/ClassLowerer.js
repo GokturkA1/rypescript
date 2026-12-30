@@ -5,6 +5,46 @@ export class ClassLowerer {
     this.astLowerer = astLowerer;
   }
 
+  registerVCallRouters() {
+    const { classList, structRegistry, vcallRouters } = this.astLowerer;
+    if (!classList || classList.length === 0) return;
+
+    for (const baseCls of classList) {
+      const baseMeta = structRegistry.get(baseCls.name);
+      if (!baseMeta) continue;
+
+      for (const [mName, mMeta] of baseMeta.methods.entries()) {
+        if (mMeta.isConstructor || mMeta.isStatic) continue;
+
+        let hasOverride = false;
+        for (const subCls of classList) {
+          if (subCls.name === baseCls.name) continue;
+          let curr = structRegistry.get(subCls.name);
+          let isDescendant = false;
+          while (curr && curr.superClass) {
+            if (curr.superClass === baseCls.name) {
+              isDescendant = true;
+              break;
+            }
+            curr = structRegistry.get(curr.superClass);
+          }
+
+          if (isDescendant) {
+            const subMeta = structRegistry.get(subCls.name);
+            if (subMeta && subMeta.methods.has(mName)) {
+              hasOverride = true;
+              break;
+            }
+          }
+        }
+
+        if (hasOverride) {
+          vcallRouters.add(`${baseCls.name}_vcall_${mName}`);
+        }
+      }
+    }
+  }
+
   emitVCallRouters() {
     const { classList, structRegistry, vcallRouters, builder } = this.astLowerer;
     if (!classList || classList.length === 0) return;
@@ -64,6 +104,11 @@ export class ClassLowerer {
                 `${defVal} = func.call @${baseCls.name}_${mName}(${callArgsList.join(", ")}) : (${callTypesList.join(", ")}) -> ${retType}`
               );
               builder.emit(`llvm.store ${defVal}, ${resSlot.ptr} : ${retType}, !llvm.ptr`);
+            } else {
+              // Soyut metot fallback: başlatılmamış stack okumasını (UB) önlemek için sıfırla
+              const zeroInit = builder.nextSSA();
+              builder.emit(`${zeroInit} = llvm.mlir.zero : ${retType}`);
+              builder.emit(`llvm.store ${zeroInit}, ${resSlot.ptr} : ${retType}, !llvm.ptr`);
             }
           } else {
             if (!isAbstractMethod) {

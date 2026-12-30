@@ -55,19 +55,81 @@ export class NapiLowerer {
             if (p.type === "i32") loaded = this.astLowerer.coerceType(loaded, "i32");
             callArgs.push(loaded.ssa);
           } else if (p.type === "i1") {
-            const outSlot = builder.allocateStack("i1");
+            // C bool* 1 baytlık (i8) alan olarak okunmalı, başarısızlıkta UB önlemek için 0 ile ilklendirilmeli
+            const outSlot = builder.allocateStack("i8");
+            const zeroI8 = builder.nextSSA();
+            builder.emit(`${zeroI8} = arith.constant 0 : i8`);
+            builder.store(outSlot.ptr, { ssa: zeroI8, type: "i8" });
             builder.emit(`llvm.call @napi_get_value_bool(%arg_env, ${napiVal.ssa}, ${outSlot.ptr}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> i32`);
-            const loaded = builder.load(outSlot.ptr, "i1");
-            callArgs.push(loaded.ssa);
+            const rawByte = builder.load(outSlot.ptr, "i8");
+            const asBool = builder.nextSSA();
+            builder.emit(`${asBool} = arith.cmpi ne, ${rawByte.ssa}, ${zeroI8} : i8`);
+            callArgs.push(asBool);
           } else {
-            const c256 = builder.nextSSA();
-            builder.emit(`${c256} = llvm.mlir.constant(256 : i64) : i64`);
-            const strBuf = builder.allocateStack("!llvm.array<256 x i8>");
-            const copiedLen = builder.allocateStack("i64");
+            // İki geçişli dinamik UTF-8 string okuma (256 B kırpmasını ve buffer taşmasını önler)
+            // Not: Ayrılan tampon kullanıcı fonksiyonuna aktarılır (GC yok; olası saklama/dönüş için wrapper içinde free edilmez).
+            builder.markFeature("heap");
+            const c0I64 = builder.nextSSA();
+            builder.emit(`${c0I64} = llvm.mlir.constant(0 : i64) : i64`);
+            const c1I64 = builder.nextSSA();
+            builder.emit(`${c1I64} = llvm.mlir.constant(1 : i64) : i64`);
+            const c0I32 = builder.nextSSA();
+            builder.emit(`${c0I32} = arith.constant 0 : i32`);
+            const c0I8 = builder.nextSSA();
+            builder.emit(`${c0I8} = arith.constant 0 : i8`);
+
+            const lenSlot = builder.allocateStack("i64");
+            builder.store(lenSlot.ptr, { ssa: c0I64, type: "i64" });
+            const st1 = builder.nextSSA();
             builder.emit(
-              `llvm.call @napi_get_value_string_utf8(%arg_env, ${napiVal.ssa}, ${strBuf.ptr}, ${c256}, ${copiedLen.ptr}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, !llvm.ptr) -> i32`
+              `${st1} = llvm.call @napi_get_value_string_utf8(%arg_env, ${napiVal.ssa}, ${nullPtr}, ${c0I64}, ${lenSlot.ptr}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, !llvm.ptr) -> i32`
             );
-            callArgs.push(strBuf.ptr);
+            const ok1 = builder.nextSSA();
+            builder.emit(`${ok1} = arith.cmpi eq, ${st1}, ${c0I32} : i32`);
+
+            const strSlot = builder.allocateStack("!llvm.ptr");
+            const emptySym = builder.getOrRegisterString("");
+            const emptyAddr = builder.nextSSA();
+            builder.emit(`${emptyAddr} = llvm.mlir.addressof ${emptySym} : !llvm.ptr`);
+            builder.store(strSlot.ptr, { ssa: emptyAddr, type: "!llvm.ptr" });
+
+            builder.createIf({ ssa: ok1, type: "i1" }, () => {
+              const realLen = builder.load(lenSlot.ptr, "i64");
+              const allocSz = builder.nextSSA();
+              builder.emit(`${allocSz} = arith.addi ${realLen.ssa}, ${c1I64} : i64`);
+              const noOverflow = builder.nextSSA();
+              builder.emit(`${noOverflow} = arith.cmpi ugt, ${allocSz}, ${realLen.ssa} : i64`);
+              builder.createIf({ ssa: noOverflow, type: "i1" }, () => {
+                const strBuf = builder.nextSSA();
+                builder.emit(`${strBuf} = llvm.call @malloc(${allocSz}) : (i64) -> !llvm.ptr`);
+                const isNonNull = builder.nextSSA();
+                builder.emit(`${isNonNull} = llvm.icmp "ne" ${strBuf}, ${nullPtr} : !llvm.ptr`);
+                builder.createIf({ ssa: isNonNull, type: "i1" }, () => {
+                  const copiedLen = builder.allocateStack("i64");
+                  const st2 = builder.nextSSA();
+                  builder.emit(
+                    `${st2} = llvm.call @napi_get_value_string_utf8(%arg_env, ${napiVal.ssa}, ${strBuf}, ${allocSz}, ${copiedLen.ptr}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr, i64, !llvm.ptr) -> i32`
+                  );
+                  const ok2 = builder.nextSSA();
+                  builder.emit(`${ok2} = arith.cmpi eq, ${st2}, ${c0I32} : i32`);
+                  builder.createIf(
+                    { ssa: ok2, type: "i1" },
+                    () => {
+                      const termPtr = builder.nextSSA();
+                      builder.emit(`${termPtr} = llvm.getelementptr ${strBuf}[${realLen.ssa}] : (!llvm.ptr, i64) -> !llvm.ptr, i8`);
+                      builder.emit(`llvm.store ${c0I8}, ${termPtr} : i8, !llvm.ptr`);
+                      builder.store(strSlot.ptr, { ssa: strBuf, type: "!llvm.ptr" });
+                    },
+                    () => {
+                      builder.emitFree(strBuf);
+                    }
+                  );
+                });
+              });
+            });
+
+            const finalStrPtr = builder.load(strSlot.ptr, "!llvm.ptr");
+            callArgs.push(finalStrPtr.ssa);
           }
         }
 

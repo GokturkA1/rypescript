@@ -12,6 +12,7 @@ export class MLIRBuilder {
     this.globalStrings = new Map();
     this.onAllocate = null;
     this.hasTerminated = false;
+    this.funcAllocaStack = [];
 
     // İhtiyaç odaklı (On-demand) runtime bayrakları
     this.usedFeatures = {
@@ -82,9 +83,22 @@ export class MLIRBuilder {
   block(header, bodyFn) {
     this.emit(`${header} {`);
     this.indent += 2;
-    bodyFn();
-    this.indent -= 2;
-    this.emit("}");
+    const isFunc = typeof header === "string" && header.startsWith("func.func @");
+    if (isFunc) {
+      this.funcAllocaStack.push({ insertIndex: this.buffer.length, indent: this.indent, allocas: [] });
+    }
+    try {
+      bodyFn();
+    } finally {
+      if (isFunc) {
+        const frame = this.funcAllocaStack.pop();
+        if (frame.allocas.length > 0) {
+          this.buffer.splice(frame.insertIndex, 0, ...frame.allocas);
+        }
+      }
+      this.indent -= 2;
+      this.emit("}");
+    }
   }
 
   getOrRegisterString(text) {
@@ -98,16 +112,23 @@ export class MLIRBuilder {
 
   createConstant(val, type = "f64") {
     const ssa = this.nextSSA();
+    const formatFloat = (v) => {
+      const s = String(v);
+      if (s.includes(".")) return s;
+      const eIdx = s.search(/[eE]/);
+      if (eIdx !== -1) return `${s.slice(0, eIdx)}.0${s.slice(eIdx)}`;
+      return `${s}.0`;
+    };
     if (type && type.startsWith("vector<")) {
       this.markFeature("vector");
       const isFloat = type.includes("f32") || type.includes("f64");
-      const denseVal = isFloat ? (Number.isInteger(Number(val)) ? `${val}.0` : `${val}`) : `${Math.floor(Number(val) || 0)}`;
+      const denseVal = isFloat ? formatFloat(val) : `${Math.floor(Number(val) || 0)}`;
       this.emit(`${ssa} = arith.constant dense<${denseVal}> : ${type}`);
       return { ssa, type, isVector: true };
     }
     let formattedVal = val;
     if (type === "f64" || type === "f32") {
-      formattedVal = Number.isInteger(Number(val)) ? `${val}.0` : `${val}`;
+      formattedVal = formatFloat(val);
     } else if (type === "i1") {
       formattedVal = (val === true || val === 1 || val === "1" || val === "true") ? "1" : "0";
     }
@@ -117,8 +138,16 @@ export class MLIRBuilder {
 
   allocateStack(type = "f64") {
     const ptr = this.nextSSA();
-    const one = this.createConstant(1, "i32");
-    this.emit(`${ptr} = llvm.alloca ${one.ssa} x ${type} : (i32) -> !llvm.ptr`);
+    const oneSSA = this.nextSSA();
+    const frame = this.funcAllocaStack.length > 0 ? this.funcAllocaStack[this.funcAllocaStack.length - 1] : null;
+    if (frame) {
+      const pad = " ".repeat(frame.indent);
+      frame.allocas.push(`${pad}${oneSSA} = arith.constant 1 : i32`);
+      frame.allocas.push(`${pad}${ptr} = llvm.alloca ${oneSSA} x ${type} : (i32) -> !llvm.ptr`);
+    } else {
+      this.emit(`${oneSSA} = arith.constant 1 : i32`);
+      this.emit(`${ptr} = llvm.alloca ${oneSSA} x ${type} : (i32) -> !llvm.ptr`);
+    }
     return { ptr, type, isRef: true };
   }
 
@@ -250,7 +279,17 @@ export class MLIRBuilder {
       throw new Error(`[MLIRBuilder] Desteklenmeyen aritmetik/bitwise operatör: ${op}`);
     }
 
-    this.emit(`${ssa} = ${opMap[op]} ${l.ssa}, ${r.ssa} : ${l.type}`);
+    // Bit kaydırmada (<<, >>, >>>) bit genişliği >= shift UB/poison önlemi (C/JS uyumlu maskeleme)
+    let rhsOperand = r;
+    if (op === "<<" || op === ">>" || op === ">>>") {
+      const bw = l.type === "i64" ? 64 : l.type === "i32" ? 32 : l.type === "i16" ? 16 : 8;
+      const mask = this.createConstant(bw - 1, l.type);
+      const maskedSSA = this.nextSSA();
+      this.emit(`${maskedSSA} = arith.andi ${r.ssa}, ${mask.ssa} : ${l.type}`);
+      rhsOperand = { ssa: maskedSSA, type: l.type };
+    }
+
+    this.emit(`${ssa} = ${opMap[op]} ${l.ssa}, ${rhsOperand.ssa} : ${l.type}`);
     return { ssa, type: l.type };
   }
 
@@ -659,7 +698,8 @@ export class MLIRBuilder {
       }
     }
 
-    if (this.usedFeatures.exceptions) {
+    const needsAbort = this.usedFeatures.exceptions || this.usedFeatures.channels || this.usedFeatures.allocators;
+    if (needsAbort) {
       if (isWasm) {
         // Freestanding WASM: Libc'siz anında CPU trap (WASM unreachable opcode)
         header += `  llvm.func @abort() {\n`;
@@ -667,9 +707,15 @@ export class MLIRBuilder {
         header += `  }\n\n`;
       } else {
         header += `  llvm.func @abort() -> ()\n`;
-        header += `  llvm.func @setjmp(!llvm.ptr) -> i32\n`;
-        header += `  llvm.func @longjmp(!llvm.ptr, i32) -> ()\n`;
       }
+    }
+    if (this.usedFeatures.exceptions && !isWasm) {
+      if (targetInfo?.isWindows) {
+        header += `  llvm.func @_setjmp(!llvm.ptr, !llvm.ptr) -> i32\n`;
+      } else {
+        header += `  llvm.func @setjmp(!llvm.ptr) -> i32\n`;
+      }
+      header += `  llvm.func @longjmp(!llvm.ptr, i32) -> ()\n`;
     }
 
     if (!isWasm) {
@@ -716,7 +762,8 @@ export class MLIRBuilder {
     if (this.usedFeatures.printf) {
       header += `  llvm.mlir.global internal constant @fmt_f64("%f\\00")\n`;
       header += `  llvm.mlir.global internal constant @fmt_i32("%d\\00")\n`;
-      header += `  llvm.mlir.global internal constant @fmt_i64("%ld\\00")\n`;
+      // Linux LP64'te long 64-bit (%ld), Windows LLP64'te long 32-bit (%lld)
+      header += `  llvm.mlir.global internal constant @fmt_i64("${targetInfo?.isWindows ? "%lld" : "%ld"}\\00")\n`;
       header += `  llvm.mlir.global internal constant @fmt_str("%s\\00")\n`;
       header += `  llvm.mlir.global internal constant @fmt_ptr("%p\\00")\n`;
       header += `  llvm.mlir.global internal constant @fmt_space(" \\00")\n`;
@@ -757,7 +804,9 @@ export class MLIRBuilder {
         header += `    llvm.return %0 : ${type}\n`;
         header += `  }\n\n`;
       } else if (type === "f64" || type === "f32") {
-        const val = typeof info.initVal === "number" ? (Number.isInteger(info.initVal) ? `${info.initVal}.0` : `${info.initVal}`) : "0.0";
+        const s = typeof info.initVal === "number" ? String(info.initVal) : "0.0";
+        const eIdx = s.search(/[eE]/);
+        const val = s.includes(".") ? s : (eIdx !== -1 ? `${s.slice(0, eIdx)}.0${s.slice(eIdx)}` : `${s}.0`);
         header += `  llvm.mlir.global internal ${sym}() : ${type} {\n`;
         header += `    %0 = llvm.mlir.constant(${val} : ${type}) : ${type}\n`;
         header += `    llvm.return %0 : ${type}\n`;

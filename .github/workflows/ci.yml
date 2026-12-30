@@ -1,0 +1,199 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["0.*", "v*"]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  stage0-and-stage1:
+    name: Stage 0 & Stage 1 (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Setup MSYS2 UCRT64 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-llvm
+            mingw-w64-ucrt-x86_64-lld
+            mingw-w64-ucrt-x86_64-mlir
+            mingw-w64-ucrt-x86_64-winpthreads
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-zstd
+
+      - name: Configure MSYS2 environment (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          MSYS_ROOT="$(cygpath -w /ucrt64)"
+          echo "MSYS2_UCRT64_ROOT=${MSYS_ROOT}" >> "$GITHUB_ENV"
+          echo "MSYS2_UCRT64_BIN=${MSYS_ROOT}\\bin" >> "$GITHUB_ENV"
+          echo "${MSYS_ROOT}\\bin" >> "$GITHUB_PATH"
+
+      - name: Install LLVM/MLIR/LLD (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm llvm-dev libmlir-dev liblld-dev zlib1g-dev libzstd-dev libxml2-dev
+          LLVM_CFG="$(command -v llvm-config || find /usr/bin -maxdepth 1 -name 'llvm-config-*' | sort -V | tail -n 1)"
+          LLVM_LIBDIR="$("$LLVM_CFG" --libdir)"
+          MLIR_SO="$(find "$LLVM_LIBDIR" /usr/lib /usr/local/lib -maxdepth 2 -name 'libMLIR-C.so*' 2>/dev/null | head -n 1 || true)"
+          LLVM_SO="$(find "$LLVM_LIBDIR" /usr/lib /usr/local/lib -maxdepth 2 \( -name 'libLLVM.so' -o -name 'libLLVM-[0-9]*.so' \) 2>/dev/null | sort -V | tail -n 1 || true)"
+          echo "LLVM_CONFIG=$LLVM_CFG" >> "$GITHUB_ENV"
+          echo "LLVM_LIB_DIR=$LLVM_LIBDIR" >> "$GITHUB_ENV"
+          if [ -n "$MLIR_SO" ]; then echo "RYPESCRIPT_MLIR_LIB=$MLIR_SO" >> "$GITHUB_ENV"; fi
+          if [ -n "$LLVM_SO" ]; then echo "RYPESCRIPT_LLVM_LIB=$LLVM_SO" >> "$GITHUB_ENV"; fi
+          echo "LD_LIBRARY_PATH=${GITHUB_WORKSPACE}/bin:${LLVM_LIBDIR}" >> "$GITHUB_ENV"
+
+      - name: Cache Cargo & oxc-parser target
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            bin/oxc-target
+          key: oxc-${{ runner.os }}-${{ hashFiles('oxc-parser/Cargo.toml', 'oxc-parser/Cargo.lock') }}
+
+      - name: Install npm dependencies
+        run: npm ci
+
+      - name: Build oxc-parser
+        run: npm run build:oxc
+
+      - name: Build rypescript_bridge
+        run: npm run build:bridge
+
+      - name: Build/verify libMLIR-C.dll (Windows)
+        if: runner.os == 'Windows'
+        run: npm run build:mlir-win
+
+      - name: Static checks (cycles & std parity)
+        run: |
+          npm run check:cycles
+          npm run check:std-parity
+
+      - name: Run Stage 0 test suite (33 scenarios)
+        run: npm run test:s0
+
+      - name: Build Stage 1 (Stage 0 -> Stage 1)
+        run: node scripts/bootstrap.mjs --skip-tests
+
+      - name: Run Stage 1 test suite (33 scenarios)
+        run: npm run test:s1
+
+      - name: Upload Stage 1 & native artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: rypescript-stage1-${{ matrix.os }}
+          if-no-files-found: error
+          path: |
+            bin/rypec*
+            bin/rypescript_bridge*
+            bin/librypescript_bridge*
+            bin/oxc_parser*
+            bin/liboxc_parser*
+            bin/libMLIR-C*
+            bin/libnode.a
+
+  bootstrap:
+    name: Bootstrap Fixed-Point (${{ matrix.os }})
+    needs: [stage0-and-stage1]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 26
+        uses: actions/setup-node@v4
+        with:
+          node-version: "26"
+
+      - name: Setup MSYS2 UCRT64 (Windows)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-llvm
+            mingw-w64-ucrt-x86_64-lld
+            mingw-w64-ucrt-x86_64-mlir
+            mingw-w64-ucrt-x86_64-winpthreads
+            mingw-w64-ucrt-x86_64-zlib
+            mingw-w64-ucrt-x86_64-zstd
+
+      - name: Configure MSYS2 environment (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          MSYS_ROOT="$(cygpath -w /ucrt64)"
+          echo "MSYS2_UCRT64_ROOT=${MSYS_ROOT}" >> "$GITHUB_ENV"
+          echo "MSYS2_UCRT64_BIN=${MSYS_ROOT}\\bin" >> "$GITHUB_ENV"
+          echo "${MSYS_ROOT}\\bin" >> "$GITHUB_PATH"
+
+      - name: Install LLVM/MLIR/LLD runtime (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y clang lld llvm llvm-dev libmlir-dev liblld-dev zlib1g-dev libzstd-dev libxml2-dev
+          LLVM_CFG="$(command -v llvm-config || find /usr/bin -maxdepth 1 -name 'llvm-config-*' | sort -V | tail -n 1)"
+          LLVM_LIBDIR="$("$LLVM_CFG" --libdir)"
+          echo "LLVM_CONFIG=$LLVM_CFG" >> "$GITHUB_ENV"
+          echo "LLVM_LIB_DIR=$LLVM_LIBDIR" >> "$GITHUB_ENV"
+          echo "LD_LIBRARY_PATH=${GITHUB_WORKSPACE}/bin:${LLVM_LIBDIR}" >> "$GITHUB_ENV"
+
+      - name: Download Stage 1 & native artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: rypescript-stage1-${{ matrix.os }}
+          path: bin
+
+      - name: Restore execute permission (Linux)
+        if: runner.os == 'Linux'
+        run: chmod +x bin/rypec bin/rypec_stage2 bin/rypec_stage3 2>/dev/null || chmod +x bin/rypec
+
+      - name: Verify Stage 1 -> Stage 2 -> Stage 3 fixed point & run Stage 2 tests
+        run: |
+          node scripts/bootstrap.mjs --skip-stage1-build

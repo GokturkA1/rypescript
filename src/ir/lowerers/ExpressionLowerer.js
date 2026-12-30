@@ -278,7 +278,7 @@ export class ExpressionLowerer {
 
     if (expr.type === "NumericLiteral" || (expr.type === "Literal" && typeof expr.value === "number")) {
       const raw = expr.raw || String(expr.value);
-      const isInteger = !raw.includes(".") && Number.isInteger(expr.value);
+      const isInteger = !raw.includes(".") && !raw.includes("e") && !raw.includes("E") && Number.isInteger(expr.value);
 
       if (isInteger) {
         return this.builder.createConstant(expr.value, "i64");
@@ -1114,6 +1114,89 @@ export class ExpressionLowerer {
     }
 
     if (expr.type === "LogicalExpression") {
+      if (expr.operator === "??") {
+        const lhs = this.lowerExpression(expr.left);
+        const isUnionPtr = Boolean(lhs.isUnion && lhs.type === "!llvm.ptr");
+        const isUnionStruct = lhs.type === "!llvm.struct<(i32, i64)>";
+
+        // Değer tabanlı (skaler, union olmayan) ifadelerde null olamaz; doğrudan lhs döner
+        if (!isUnionPtr && !isUnionStruct && lhs.type !== "!llvm.ptr") {
+          return lhs;
+        }
+
+        let isNull;
+        if (isUnionStruct) {
+          const tagSSA = this.builder.nextSSA();
+          this.builder.emit(`${tagSSA} = llvm.extractvalue ${lhs.ssa || lhs.ptr}[0] : !llvm.struct<(i32, i64)>`);
+          const c0 = this.builder.createConstant(0, "i32");
+          isNull = this.builder.createComparison("==", { ssa: tagSSA, type: "i32" }, c0);
+        } else if (isUnionPtr) {
+          // Tagged Union pointer: ptr == null VEYA tag == 0 ise nullish kabul et
+          const nullPtr = this.builder.nextSSA();
+          this.builder.emit(`${nullPtr} = llvm.mlir.zero : !llvm.ptr`);
+          const ptrIsNull = this.builder.createComparison("==", lhs, { ssa: nullPtr, type: "!llvm.ptr" });
+          const tagResSlot = this.builder.allocateStack("i1");
+          this.builder.store(tagResSlot.ptr, ptrIsNull);
+          this.builder.createIf(
+            ptrIsNull,
+            () => {},
+            () => {
+              const tagPtr = this.builder.nextSSA();
+              this.builder.emit(`${tagPtr} = llvm.getelementptr ${lhs.ssa || lhs.ptr}[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>`);
+              const tagVal = this.builder.load(tagPtr, "i32");
+              const c0 = this.builder.createConstant(0, "i32");
+              const tagIsZero = this.builder.createComparison("==", tagVal, c0);
+              this.builder.store(tagResSlot.ptr, tagIsZero);
+            }
+          );
+          isNull = this.builder.load(tagResSlot.ptr, "i1");
+        } else {
+          const nullPtr = this.builder.nextSSA();
+          this.builder.emit(`${nullPtr} = llvm.mlir.zero : !llvm.ptr`);
+          isNull = this.builder.createComparison("==", lhs, { ssa: nullPtr, type: "!llvm.ptr" });
+        }
+
+        const resType = lhs.type;
+        const resSlot = this.builder.allocateStack(resType);
+        this.builder.store(resSlot.ptr, lhs);
+
+        const rhsBlock = this.builder.nextBlock("sc_nullish_rhs");
+        const doneBlock = this.builder.nextBlock("sc_nullish_done");
+        this.builder.emitBranchConditional(isNull.ssa, rhsBlock, doneBlock);
+
+        this.builder.emitBlockLabel(rhsBlock);
+        this.builder.hasTerminated = false;
+        let rhs = this.lowerExpression(expr.right);
+        if (isUnionPtr && !rhs.isUnion) {
+          // Dangling stack ptr veya scope-exit free/dominance hatasını önlemek için doğrudan heap tahsisi
+          this.builder.markFeature("heap");
+          const szSSA = this.builder.nextSSA();
+          this.builder.emit(`${szSSA} = llvm.mlir.constant(16 : i64) : i64`);
+          const uPtr = this.builder.nextSSA();
+          this.builder.emit(`${uPtr} = llvm.call @malloc(${szSSA}) : (i64) -> !llvm.ptr`);
+          this.astLowerer.boxIntoUnion(uPtr, rhs);
+          rhs = { ssa: uPtr, ptr: uPtr, type: "!llvm.ptr", isUnion: true, isHeap: true };
+        } else if (isUnionStruct && rhs.type !== resType) {
+          const uSlot = this.builder.allocateStack("!llvm.struct<(i32, i64)>");
+          this.astLowerer.boxIntoUnion(uSlot.ptr, rhs);
+          rhs = this.builder.load(uSlot.ptr, resType);
+        } else if (rhs.type !== resType) {
+          rhs = this.coerceType(rhs, resType);
+        }
+        this.builder.store(resSlot.ptr, rhs);
+        this.builder.emitBranch(doneBlock);
+
+        this.builder.emitBlockLabel(doneBlock);
+        this.builder.hasTerminated = false;
+        const loaded = this.builder.load(resSlot.ptr, resType);
+        return {
+          ...lhs,
+          ssa: loaded.ssa,
+          ptr: loaded.ssa,
+          type: resType,
+        };
+      }
+
       const isAnd = expr.operator === "&&";
       let lhs = this.lowerExpression(expr.left);
       if (lhs.type !== "i1") {
@@ -1295,40 +1378,110 @@ export class ExpressionLowerer {
 
     if (expr.type === "ConditionalExpression") {
       const cond = this.coerceType(this.lowerExpression(expr.test), "i1");
-      const trueVal = this.lowerExpression(expr.consequent);
-      const falseVal = this.lowerExpression(expr.alternate);
+      const thenBlock = this.builder.nextBlock("cond_then");
+      const elseBlock = this.builder.nextBlock("cond_else");
+      const doneBlock = this.builder.nextBlock("cond_done");
 
-      let targetType = trueVal.type;
-      if (trueVal.type !== falseVal.type) {
-        if (trueVal.type === "!llvm.ptr" || falseVal.type === "!llvm.ptr") {
-          targetType = "!llvm.ptr";
-        } else if (trueVal.type === "f64" || falseVal.type === "f64") {
-          targetType = "f64";
+      const buf = this.builder.buffer;
+      const insertPos = buf.length;
+
+      // Dalları geçici tamponlara indir: yalnızca seçilen dal çalışma zamanında değerlendirilir
+      const savedTerm = this.builder.hasTerminated;
+
+      this.astLowerer.enterScope(false);
+      this.builder.hasTerminated = false;
+      const trueVal = this.lowerExpression(expr.consequent);
+      const thenTerminated = this.builder.hasTerminated;
+      this.astLowerer.exitScope();
+      const thenLines = buf.splice(insertPos);
+
+      this.astLowerer.enterScope(false);
+      this.builder.hasTerminated = false;
+      const falseVal = this.lowerExpression(expr.alternate);
+      const elseTerminated = this.builder.hasTerminated;
+      this.astLowerer.exitScope();
+      const elseLines = buf.splice(insertPos);
+
+      this.builder.hasTerminated = savedTerm;
+
+      const hasResult =
+        (!thenTerminated && trueVal && trueVal.type && trueVal.type !== "none") ||
+        (!elseTerminated && falseVal && falseVal.type && falseVal.type !== "none");
+
+      let targetType = "none";
+      if (hasResult) {
+        const tType = !thenTerminated && trueVal?.type && trueVal.type !== "none" ? trueVal.type : null;
+        const fType = !elseTerminated && falseVal?.type && falseVal.type !== "none" ? falseVal.type : null;
+        if (tType && fType) {
+          targetType = tType;
+          if (tType !== fType) {
+            if (tType === "!llvm.ptr" || fType === "!llvm.ptr") targetType = "!llvm.ptr";
+            else if (tType === "f64" || fType === "f64") targetType = "f64";
+            else if (tType === "f32" || fType === "f32") targetType = "f32";
+            else if (tType === "i64" || fType === "i64") targetType = "i64";
+            else if (tType === "i32" || fType === "i32") targetType = "i32";
+          }
+        } else {
+          targetType = tType || fType || "none";
         }
       }
 
-      const coercedTrue = this.coerceType(trueVal, targetType);
-      const coercedFalse = this.coerceType(falseVal, targetType);
-
-      const ssa = this.builder.nextSSA();
-      if (targetType === "!llvm.ptr" || (targetType && targetType.startsWith("!llvm."))) {
-        this.builder.emit(
-          `${ssa} = llvm.select ${cond.ssa}, ${coercedTrue.ssa || coercedTrue.ptr}, ${coercedFalse.ssa || coercedFalse.ptr} : i1, ${targetType}`
-        );
-      } else {
-        this.builder.emit(
-          `${ssa} = arith.select ${cond.ssa}, ${coercedTrue.ssa || coercedTrue.ptr}, ${coercedFalse.ssa || coercedFalse.ptr} : ${targetType}`
-        );
+      const indent = " ".repeat(this.builder.indent);
+      let resSlot = null;
+      if (targetType !== "none") {
+        resSlot = this.builder.allocateStack(targetType);
       }
 
+      this.builder.emitBranchConditional(cond.ssa, thenBlock, elseBlock);
+
+      // THEN bloğu
+      this.builder.emitBlockLabel(thenBlock);
+      buf.push(...thenLines);
+      if (!thenTerminated) {
+        if (resSlot && trueVal && trueVal.type !== "none") {
+          const coercedTrue = this.coerceType(trueVal, targetType);
+          this.builder.store(resSlot.ptr, coercedTrue);
+        }
+        this.builder.emitBranch(doneBlock);
+      }
+
+      // ELSE bloğu
+      this.builder.emitBlockLabel(elseBlock);
+      buf.push(...elseLines);
+      if (!elseTerminated) {
+        if (resSlot && falseVal && falseVal.type !== "none") {
+          const coercedFalse = this.coerceType(falseVal, targetType);
+          this.builder.store(resSlot.ptr, coercedFalse);
+        }
+        this.builder.emitBranch(doneBlock);
+      }
+
+      if (thenTerminated && elseTerminated) {
+        this.builder.hasTerminated = true;
+        return { ssa: "", ptr: "", type: "none" };
+      }
+
+      this.builder.emitBlockLabel(doneBlock);
+      this.builder.hasTerminated = false;
+
+      if (!resSlot) {
+        return { ssa: "", ptr: "", type: "none" };
+      }
+
+      const loaded = this.builder.load(resSlot.ptr, targetType);
       return {
-        ssa,
-        ptr: ssa,
+        ssa: loaded.ssa,
+        ptr: loaded.ssa,
         type: targetType,
-        isString: Boolean(trueVal.isString || falseVal.isString),
-        structName: trueVal.structName || falseVal.structName || null,
-        isArray: Boolean(trueVal.isArray || falseVal.isArray),
-        elemType: trueVal.elemType || falseVal.elemType || null,
+        isString: Boolean(trueVal?.isString || falseVal?.isString),
+        structName: trueVal?.structName || falseVal?.structName || null,
+        isArray: Boolean(trueVal?.isArray || falseVal?.isArray),
+        elemType: trueVal?.elemType || falseVal?.elemType || null,
+        isUnion: Boolean(trueVal?.isUnion || falseVal?.isUnion),
+        isInterface: Boolean(trueVal?.isInterface || falseVal?.isInterface),
+        isFunction: Boolean(trueVal?.isFunction || falseVal?.isFunction),
+        isClosure: Boolean(trueVal?.isClosure || falseVal?.isClosure),
+        fnSig: trueVal?.fnSig || falseVal?.fnSig || null,
         isHeap: targetType === "!llvm.ptr",
       };
     }

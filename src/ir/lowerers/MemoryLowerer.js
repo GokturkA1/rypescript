@@ -70,6 +70,42 @@ export class MemoryLowerer {
     return escapes;
   }
 
+  estimateStructByteSize(structMeta) {
+    if (!structMeta || !structMeta.fields || structMeta.fields.length === 0) return 8;
+    let total = 0;
+    let maxAlign = 1;
+    for (const f of structMeta.fields) {
+      let sz = 8;
+      let align = 8;
+      if (f.type === "i1" || f.type === "i8") {
+        sz = 1; align = 1;
+      } else if (f.type === "i16") {
+        sz = 2; align = 2;
+      } else if (f.type === "i32" || f.type === "f32") {
+        sz = 4; align = 4;
+      } else if (f.type === "!llvm.struct<(!llvm.ptr, !llvm.ptr)>") {
+        // Fat pointer: 2 x pointer -> boyut 16 B, hizalama 8 B
+        sz = 16; align = 8;
+      } else if (f.type === "vector<4xf32>" || f.type === "vector<2xf64>" || f.type === "vector<4xi32>" || f.type === "vector<2xi64>") {
+        sz = 16; align = 16;
+      } else if (f.type === "vector<4xf64>" || f.type === "vector<8xf32>" || f.type === "vector<8xi32>") {
+        sz = 32; align = 32;
+      }
+      if (!structMeta.isPacked && align > maxAlign) maxAlign = align;
+      if (structMeta.isUnion) {
+        if (sz > total) total = sz;
+      } else {
+        if (!structMeta.isPacked && total % align !== 0) {
+          total += align - (total % align);
+        }
+        total += sz;
+      }
+    }
+    if (!structMeta.isPacked && maxAlign > 1 && total % maxAlign !== 0) {
+      total += maxAlign - (total % maxAlign);
+    }
+    return Math.max(total, 8);
+  }
 
   lowerNewExpression(expr, canStackAllocate = false) {
     let className = expr.callee.name;
@@ -207,7 +243,7 @@ export class MemoryLowerer {
     if (canStackAllocate) {
       slot = this.builder.allocateStack(classMeta.mlirType);
     } else {
-      const byteSize = Math.max(classMeta.fields.length * 8, 8);
+      const byteSize = this.estimateStructByteSize(classMeta);
       slot = this.builder.allocateHeap(byteSize);
     }
 
@@ -284,7 +320,7 @@ export class MemoryLowerer {
     if (canStackAllocate) {
       slot = this.builder.allocateStack(structMeta.mlirType);
     } else {
-      const byteSize = structMeta.isUnion ? 8 : Math.max(structMeta.fields.length * 8, 8);
+      const byteSize = this.estimateStructByteSize(structMeta);
       slot = this.builder.allocateHeap(byteSize);
     }
 

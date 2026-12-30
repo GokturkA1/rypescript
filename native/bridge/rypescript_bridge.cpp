@@ -1,8 +1,14 @@
-// bridge.cpp
+// native/bridge/rypescript_bridge.cpp
 #define LLVM_DISABLE_ABI_BREAKING_CHECKS_ENFORCING 1
 #include "lld/Common/Driver.h"
 #include "llvm/Support/raw_ostream.h"
 #include <vector>
+
+#ifdef _WIN32
+#define RTS_EXPORT __declspec(dllexport)
+#else
+#define RTS_EXPORT
+#endif
 
 // 1. ADIM: Sistemdeki LLD makrolarının arkasında kalan tüm gizli mimari 
 // linkleme fonksiyonlarını derleyiciye tek tek bildiriyoruz (Forward Declaration)
@@ -36,31 +42,31 @@ std::vector<const char*> prepare_args(int argc, const char** argv, const char* f
 
 extern "C" {
     // === 1. LINUX/FREEBSD ELF LINKER ===
-    bool link_elf(int argc, const char** argv) {
+    RTS_EXPORT bool link_elf(int argc, const char** argv) {
         auto args = prepare_args(argc, argv, "ld.lld");
         return lld::elf::link(args, llvm::outs(), llvm::errs(), false, false);
     }
 
     // === 2. WINDOWS COFF LINKER (.exe/.dll) ===
-    bool link_coff(int argc, const char** argv) {
+    RTS_EXPORT bool link_coff(int argc, const char** argv) {
         auto args = prepare_args(argc, argv, "lld-link");
         return lld::coff::link(args, llvm::outs(), llvm::errs(), false, false);
     }
 
     // === 3. macOS Mach-O LINKER ===
-    bool link_macho(int argc, const char** argv) {
+    RTS_EXPORT bool link_macho(int argc, const char** argv) {
         auto args = prepare_args(argc, argv, "ld64.lld");
         return lld::macho::link(args, llvm::outs(), llvm::errs(), false, false);
     }
 
     // === 4. WebAssembly LINKER (.wasm) ===
-    bool link_wasm(int argc, const char** argv) {
+    RTS_EXPORT bool link_wasm(int argc, const char** argv) {
         auto args = prepare_args(argc, argv, "wasm-ld");
         return lld::wasm::link(args, llvm::outs(), llvm::errs(), false, false);
     }
 
     // === 5. MinGW WINDOWS LINKER ===
-    bool link_mingw(int argc, const char** argv) {
+    RTS_EXPORT bool link_mingw(int argc, const char** argv) {
         auto args = prepare_args(argc, argv, "ld.lld");
         return lld::mingw::link(args, llvm::outs(), llvm::errs(), false, false);
     }
@@ -72,15 +78,16 @@ extern "C" {
 #include "llvm/Support/StringSaver.h"
 #include <memory>
 
-static llvm::BumpPtrAllocator g_str_alloc;
-static llvm::StringSaver g_str_saver(g_str_alloc);
-
 struct RtsJsonDoc {
     std::unique_ptr<llvm::json::Value> root;
+    llvm::BumpPtrAllocator str_alloc;
+    llvm::StringSaver str_saver;
+
+    RtsJsonDoc() : str_saver(str_alloc) {}
 };
 
 extern "C" {
-    void* rts_json_parse(const char* json_str) {
+    RTS_EXPORT void* rts_json_parse(const char* json_str) {
         if (!json_str) return nullptr;
         auto expected = llvm::json::parse(json_str);
         if (!expected) return nullptr;
@@ -89,18 +96,18 @@ extern "C" {
         return doc;
     }
 
-    void rts_json_free(void* doc_handle) {
+    RTS_EXPORT void rts_json_free(void* doc_handle) {
         if (doc_handle) {
             delete static_cast<RtsJsonDoc*>(doc_handle);
         }
     }
 
-    void* rts_json_get_root(void* doc_handle) {
+    RTS_EXPORT void* rts_json_get_root(void* doc_handle) {
         if (!doc_handle) return nullptr;
         return static_cast<RtsJsonDoc*>(doc_handle)->root.get();
     }
 
-    int rts_json_get_kind(void* node) {
+    RTS_EXPORT int rts_json_get_kind(void* node) {
         if (!node) return 0;
         auto* v = static_cast<const llvm::json::Value*>(node);
         switch (v->kind()) {
@@ -114,27 +121,27 @@ extern "C" {
         return 0;
     }
 
-    bool rts_json_get_bool(void* node) {
+    RTS_EXPORT bool rts_json_get_bool(void* node) {
         if (!node) return false;
         auto* v = static_cast<const llvm::json::Value*>(node);
         return v->getAsBoolean().value_or(false);
     }
 
-    double rts_json_get_number(void* node) {
+    RTS_EXPORT double rts_json_get_number(void* node) {
         if (!node) return 0.0;
         auto* v = static_cast<const llvm::json::Value*>(node);
         return v->getAsNumber().value_or(0.0);
     }
 
-    const char* rts_json_get_string(void* doc_handle, void* node) {
-        if (!node) return "";
+    RTS_EXPORT const char* rts_json_get_string(void* doc_handle, void* node) {
+        if (!doc_handle || !node) return "";
         auto* v = static_cast<const llvm::json::Value*>(node);
         auto s = v->getAsString();
         if (!s) return "";
-        return g_str_saver.save(*s).data();
+        return static_cast<RtsJsonDoc*>(doc_handle)->str_saver.save(*s).data();
     }
 
-    void* rts_json_object_get(void* node, const char* key) {
+    RTS_EXPORT void* rts_json_object_get(void* node, const char* key) {
         if (!node || !key) return nullptr;
         auto* v = static_cast<const llvm::json::Value*>(node);
         auto* obj = v->getAsObject();
@@ -144,7 +151,7 @@ extern "C" {
         return const_cast<llvm::json::Value*>(val);
     }
 
-    int rts_json_array_size(void* node) {
+    RTS_EXPORT int rts_json_array_size(void* node) {
         if (!node) return 0;
         auto* v = static_cast<const llvm::json::Value*>(node);
         auto* arr = v->getAsArray();
@@ -152,7 +159,7 @@ extern "C" {
         return static_cast<int>(arr->size());
     }
 
-    void* rts_json_array_get(void* node, int index) {
+    RTS_EXPORT void* rts_json_array_get(void* node, int index) {
         if (!node || index < 0) return nullptr;
         auto* v = static_cast<const llvm::json::Value*>(node);
         auto* arr = v->getAsArray();

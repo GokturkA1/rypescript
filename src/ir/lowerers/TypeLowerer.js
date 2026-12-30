@@ -291,6 +291,50 @@ export class TypeLowerer {
     return null;
   }
 
+  emitSafeFloatToInt(val, targetType) {
+    // IEEE 754 NaN/Inf/taşma durumlarında LLVM arith.fptosi UB/poison üretmesini önle
+    let fVal = val;
+    const useF64 = targetType === "i64" || val.type === "f64";
+    if (useF64 && fVal.type === "f32") {
+      const ext = this.builder.nextSSA();
+      this.builder.emit(`${ext} = arith.extf ${fVal.ssa} : f32 to f64`);
+      fVal = { ssa: ext, type: "f64" };
+    }
+    const fType = fVal.type;
+    const zeroF = this.builder.nextSSA();
+    this.builder.emit(`${zeroF} = arith.constant 0.0 : ${fType}`);
+    const isNan = this.builder.nextSSA();
+    this.builder.emit(`${isNan} = arith.cmpf uno, ${fVal.ssa}, ${fVal.ssa} : ${fType}`);
+    const noNan = this.builder.nextSSA();
+    this.builder.emit(`${noNan} = arith.select ${isNan}, ${zeroF}, ${fVal.ssa} : ${fType}`);
+
+    const minLit = targetType === "i64"
+      ? "-9223372036854775808.0"
+      : "-2147483648.0";
+    const maxLit = targetType === "i64"
+      ? "9223372036854774784.0"
+      : (fType === "f32" ? "2147483520.0" : "2147483647.0");
+
+    const minC = this.builder.nextSSA();
+    this.builder.emit(`${minC} = arith.constant ${minLit} : ${fType}`);
+    const maxC = this.builder.nextSSA();
+    this.builder.emit(`${maxC} = arith.constant ${maxLit} : ${fType}`);
+
+    const ltMin = this.builder.nextSSA();
+    this.builder.emit(`${ltMin} = arith.cmpf olt, ${noNan}, ${minC} : ${fType}`);
+    const clampedLo = this.builder.nextSSA();
+    this.builder.emit(`${clampedLo} = arith.select ${ltMin}, ${minC}, ${noNan} : ${fType}`);
+
+    const gtMax = this.builder.nextSSA();
+    this.builder.emit(`${gtMax} = arith.cmpf ogt, ${clampedLo}, ${maxC} : ${fType}`);
+    const clamped = this.builder.nextSSA();
+    this.builder.emit(`${clamped} = arith.select ${gtMax}, ${maxC}, ${clampedLo} : ${fType}`);
+
+    const ssa = this.builder.nextSSA();
+    this.builder.emit(`${ssa} = arith.fptosi ${clamped} : ${fType} to ${targetType}`);
+    return { ssa, type: targetType };
+  }
+
   coerceType(val, targetType) {
     if (!val || val.type === targetType) return val;
     if ((targetType && targetType.startsWith("vector<")) || (val.type && val.type.startsWith("vector<"))) {
@@ -353,6 +397,42 @@ export class TypeLowerer {
       return { ssa, type: targetType };
     }
 
+    // i16 conversions
+    if (targetType === "i16" && (val.type === "f64" || val.type === "f32")) {
+      const i32Val = this.coerceType(val, "i32");
+      return this.coerceType(i32Val, "i16");
+    }
+    if (targetType === "i16" && (val.type === "i32" || val.type === "i64")) {
+      const ssa = this.builder.nextSSA();
+      this.builder.emit(`${ssa} = arith.trunci ${val.ssa || val.ptr} : ${val.type} to i16`);
+      return { ssa, type: "i16" };
+    }
+    if (targetType === "i16" && (val.type === "i8" || val.type === "i1")) {
+      const ssa = this.builder.nextSSA();
+      this.builder.emit(`${ssa} = arith.extui ${val.ssa || val.ptr} : ${val.type} to i16`);
+      return { ssa, type: "i16" };
+    }
+    if ((targetType === "i32" || targetType === "i64") && val.type === "i16") {
+      const ssa = this.builder.nextSSA();
+      this.builder.emit(`${ssa} = arith.extsi ${val.ssa || val.ptr} : i16 to ${targetType}`);
+      return { ssa, type: targetType };
+    }
+    if ((targetType === "f64" || targetType === "f32") && val.type === "i16") {
+      const i32Val = this.coerceType(val, "i32");
+      return this.coerceType(i32Val, targetType);
+    }
+
+    // i1 -> i64 / f64 / f32
+    if (targetType === "i64" && val.type === "i1") {
+      const ssa = this.builder.nextSSA();
+      this.builder.emit(`${ssa} = arith.extui ${val.ssa || val.ptr} : i1 to i64`);
+      return { ssa, type: "i64" };
+    }
+    if ((targetType === "f64" || targetType === "f32") && val.type === "i1") {
+      const i32Val = this.coerceType(val, "i32");
+      return this.coerceType(i32Val, targetType);
+    }
+
     if (targetType === "f64" && val.type === "f32") {
       const ssa = this.builder.nextSSA();
       this.builder.emit(`${ssa} = arith.extf ${val.ssa} : f32 to f64`);
@@ -373,10 +453,8 @@ export class TypeLowerer {
       this.builder.emit(`${ssa} = arith.sitofp ${val.ssa} : ${val.type} to f64`);
       return { ssa, type: "f64" };
     }
-    if (targetType === "i64" && val.type === "f64") {
-      const ssa = this.builder.nextSSA();
-      this.builder.emit(`${ssa} = arith.fptosi ${val.ssa} : f64 to i64`);
-      return { ssa, type: "i64" };
+    if (targetType === "i64" && (val.type === "f64" || val.type === "f32")) {
+      return this.emitSafeFloatToInt(val, "i64");
     }
     if (targetType === "i64" && val.type === "i32") {
       const ssa = this.builder.nextSSA();
@@ -384,9 +462,7 @@ export class TypeLowerer {
       return { ssa, type: "i64" };
     }
     if (targetType === "i32" && (val.type === "f64" || val.type === "f32")) {
-      const ssa = this.builder.nextSSA();
-      this.builder.emit(`${ssa} = arith.fptosi ${val.ssa} : ${val.type} to i32`);
-      return { ssa, type: "i32" };
+      return this.emitSafeFloatToInt(val, "i32");
     }
     if (targetType === "i32" && val.type === "i1") {
       const ssa = this.builder.nextSSA();
@@ -439,7 +515,12 @@ export class TypeLowerer {
 
     const payloadPtr = this.builder.nextSSA();
     this.builder.emit(`${payloadPtr} = llvm.getelementptr ${slotPtr}[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>`);
-    if (tag === 1 && val.type === "i32") {
+    if (tag === 1 && val.type !== "i64") {
+      val = this.coerceType(val, "i64");
+    } else if (tag === 2 && val.type === "f32") {
+      val = this.coerceType(val, "f64");
+    } else if (tag === 4 && val.type === "i1") {
+      // Üst 7 baytın başlatılmamış kalmasını önlemek için i64'e sıfır genişlet
       val = this.coerceType(val, "i64");
     }
     this.builder.store(payloadPtr, val);

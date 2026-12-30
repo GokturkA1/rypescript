@@ -45,10 +45,16 @@ export class ModuleResolver {
             continue;
           }
 
-          // 2. Dinamik/Statik Native Kütüphane: import ... from "./lib.so"
-          if (specifier.endsWith(".so") || specifier.endsWith(".dylib") || specifier.endsWith(".a")) {
+          // 2. Dinamik/Statik Native Kütüphane: import ... from "./lib.so" / ".dll" / ".lib"
+          if (
+            specifier.endsWith(".so") ||
+            specifier.endsWith(".dylib") ||
+            specifier.endsWith(".a") ||
+            specifier.endsWith(".dll") ||
+            specifier.endsWith(".lib")
+          ) {
             nativeLibs.add(targetFile);
-            const companionH = targetFile.replace(/\.(so|dylib|a)$/, ".h");
+            const companionH = targetFile.replace(/\.(so|dylib|a|dll|lib)$/, ".h");
             if (fs.existsSync(companionH)) {
               headerFiles.add(companionH);
             }

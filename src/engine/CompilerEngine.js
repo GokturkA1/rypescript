@@ -1,6 +1,6 @@
 // src/engine/CompilerEngine.js
 import { dlopen, getRawPointer, suffix } from "node:ffi";
-import { existsSync, unlinkSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, unlinkSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -8,16 +8,105 @@ import { TargetManager } from "./TargetManager.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(__dirname, "../../");
+const isWin32 = process.platform === "win32";
 
-const libMLIR = existsSync("/usr/local/lib/libMLIR-C.so")
-  ? "/usr/local/lib/libMLIR-C.so"
-  : `/usr/lib/libMLIR-C.so`;
+function resolveLibraryPath({ envVar, candidates, scanDir, scanRegex }) {
+  const fromEnv = envVar ? process.env[envVar] : null;
+  if (fromEnv && existsSync(fromEnv)) {
+    return fromEnv;
+  }
+  for (const cand of candidates) {
+    if (cand && existsSync(cand)) {
+      return cand;
+    }
+  }
+  if (scanDir && scanRegex && existsSync(scanDir)) {
+    try {
+      const matches = readdirSync(scanDir)
+        .filter((name) => scanRegex.test(name))
+        .sort()
+        .reverse();
+      if (matches.length > 0) {
+        return path.join(scanDir, matches[0]);
+      }
+    } catch {}
+  }
+  return fromEnv || candidates[0];
+}
 
-const libLLVM = existsSync("/usr/local/lib/libLLVM.so")
-  ? "/usr/local/lib/libLLVM.so"
-  : `/usr/lib/libLLVM.so`;
+function prependWindowsDllPaths(dirs) {
+  if (!isWin32) return;
+  const current = process.env.PATH || "";
+  const existing = new Set(
+    current
+      .split(";")
+      .map((p) => p.trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const toPrepend = [];
+  for (const dir of dirs) {
+    if (!dir || !existsSync(dir)) continue;
+    const norm = path.resolve(dir);
+    if (!existing.has(norm.toLowerCase())) {
+      toPrepend.push(norm);
+      existing.add(norm.toLowerCase());
+    }
+  }
+  if (toPrepend.length > 0) {
+    process.env.PATH = `${toPrepend.join(";")};${current}`;
+  }
+}
 
-const { functions: mlir } = dlopen(libMLIR, {
+const msysUcrtBin = isWin32 ? (process.env.MSYS2_UCRT64_BIN || "C:\\msys64\\ucrt64\\bin") : null;
+
+const libMLIR = isWin32
+  ? resolveLibraryPath({
+      envVar: "RYPESCRIPT_MLIR_LIB",
+      candidates: [
+        path.join(projectRoot, "bin", "libMLIR-C.dll"),
+        path.join(projectRoot, "libMLIR-C.dll"),
+        path.join(msysUcrtBin, "libMLIR-C.dll"),
+        "libMLIR-C.dll",
+      ],
+    })
+  : resolveLibraryPath({
+      envVar: "RYPESCRIPT_MLIR_LIB",
+      candidates: [
+        "/usr/local/lib/libMLIR-C.so",
+        "/usr/lib/libMLIR-C.so",
+      ],
+    });
+
+const libLLVM = isWin32
+  ? resolveLibraryPath({
+      envVar: "RYPESCRIPT_LLVM_LIB",
+      candidates: [
+        path.join(msysUcrtBin, "libLLVM-23.dll"),
+        path.join(projectRoot, "libLLVM-23.dll"),
+        path.join(projectRoot, "libLLVM.dll"),
+      ],
+      scanDir: msysUcrtBin,
+      scanRegex: /^libLLVM(-\d+)?\.dll$/i,
+    })
+  : resolveLibraryPath({
+      envVar: "RYPESCRIPT_LLVM_LIB",
+      candidates: [
+        "/usr/local/lib/libLLVM.so",
+        "/usr/lib/libLLVM.so",
+      ],
+    });
+
+if (isWin32) {
+  prependWindowsDllPaths([
+    msysUcrtBin,
+    path.join(projectRoot, "bin"),
+    path.isAbsolute(libMLIR) ? path.dirname(libMLIR) : null,
+    path.isAbsolute(libLLVM) ? path.dirname(libLLVM) : null,
+    projectRoot,
+  ]);
+}
+
+const mlirDefs = {
   mlirContextCreate: { arguments: [], return: "pointer" },
   mlirContextDestroy: { arguments: ["pointer"], return: "void" },
   mlirDialectRegistryCreate: { arguments: [], return: "pointer" },
@@ -28,7 +117,9 @@ const { functions: mlir } = dlopen(libMLIR, {
   mlirDialectRegistryDestroy: { arguments: ["pointer"], return: "void" },
   mlirContextLoadAllAvailableDialects: { arguments: ["pointer"], return: "void" },
 
-  mlirModuleCreateParse: { arguments: ["pointer", "pointer", "uint64"], return: "pointer" },
+  mlirModuleCreateParse: isWin32
+    ? { arguments: ["pointer", "pointer"], return: "pointer" }
+    : { arguments: ["pointer", "pointer", "uint64"], return: "pointer" },
   mlirModuleGetOperation: { arguments: ["pointer"], return: "pointer" },
   mlirOperationVerify: { arguments: ["pointer"], return: "bool" },
   mlirModuleDestroy: { arguments: ["pointer"], return: "void" },
@@ -37,18 +128,23 @@ const { functions: mlir } = dlopen(libMLIR, {
   mlirPassManagerGetAsOpPassManager: { arguments: ["pointer"], return: "pointer" },
   mlirPassManagerDestroy: { arguments: ["pointer"], return: "void" },
   mlirPassManagerRunOnOp: { arguments: ["pointer", "pointer"], return: "uint8" },
-  mlirOpPassManagerAddPipeline: {
-    arguments: ["pointer", "pointer", "uint64", "pointer", "pointer"],
-    return: "uint8",
-  },
+  mlirOpPassManagerAddPipeline: isWin32
+    ? { arguments: ["pointer", "pointer", "pointer", "pointer"], return: "uint8" }
+    : { arguments: ["pointer", "pointer", "uint64", "pointer", "pointer"], return: "uint8" },
 
   mlirTranslateModuleToLLVMIR: { arguments: ["pointer", "pointer"], return: "pointer" },
-});
+};
+if (isWin32) {
+  mlirDefs.mlirContextEnableMultithreading = { arguments: ["pointer", "uint8"], return: "void" };
+}
+
+const { functions: mlir } = dlopen(libMLIR, mlirDefs);
 
 // 3. LLVM C API (TargetMachine, Object Emitter ve MCJIT)
 const { functions: llvm } = dlopen(libLLVM, {
   LLVMContextCreate: { arguments: [], return: "pointer" },
   LLVMContextDispose: { arguments: ["pointer"], return: "void" },
+  LLVMDisposeMessage: { arguments: ["pointer"], return: "void" },
   LLVMPrintModuleToFile: { arguments: ["pointer", "pointer", "pointer"], return: "int32" },
   LLVMDisposeModule: { arguments: ["pointer"], return: "void" },
 
@@ -97,14 +193,27 @@ const { functions: llvm } = dlopen(libLLVM, {
   LLVMDisposeExecutionEngine: { arguments: ["pointer"], return: "void" },
 });
 
-// 4. LLD In-Process Bridge (bridge.cpp)
-const libBridge = existsSync(path.join(projectRoot, "libbridge.so"))
-  ? path.join(projectRoot, "libbridge.so")
-  : existsSync(path.join(__dirname, "libbridge.so"))
-  ? path.join(__dirname, "libbridge.so")
-  : existsSync("./libbridge.so")
-  ? "./libbridge.so"
-  : `/usr/lib/libbridge.so`;
+// 4. LLD In-Process Bridge (native/bridge/rypescript_bridge.cpp)
+const libBridge = isWin32
+  ? resolveLibraryPath({
+      envVar: "RYPESCRIPT_BRIDGE_LIB",
+      candidates: [
+        path.join(projectRoot, "bin", "rypescript_bridge.dll"),
+        path.join(projectRoot, "rypescript_bridge.dll"),
+        path.join(__dirname, "rypescript_bridge.dll"),
+        path.join(msysUcrtBin, "rypescript_bridge.dll"),
+      ],
+    })
+  : resolveLibraryPath({
+      envVar: "RYPESCRIPT_BRIDGE_LIB",
+      candidates: [
+        path.join(projectRoot, "bin", "librypescript_bridge.so"),
+        path.join(projectRoot, "librypescript_bridge.so"),
+        path.join(__dirname, "librypescript_bridge.so"),
+        "/usr/local/lib/librypescript_bridge.so",
+        "/usr/lib/librypescript_bridge.so",
+      ],
+    });
 
 const { functions: bridge } = dlopen(libBridge, {
   link_elf: { arguments: ["int32", "pointer"], return: "bool" },
@@ -114,214 +223,238 @@ const { functions: bridge } = dlopen(libBridge, {
   link_mingw: { arguments: ["int32", "pointer"], return: "bool" },
 });
 
+function makeMlirStringRef(buf) {
+  const ref = Buffer.alloc(16);
+  ref.writeBigUInt64LE(getRawPointer(buf), 0);
+  ref.writeBigUInt64LE(BigInt(buf.length), 8);
+  return ref;
+}
+
 export class CompilerEngine {
   static compile(mlirSource, outputFile, options = {}) {
     console.log("  -> [1/6] MLIR ve LLVM motoru başlatılıyor...");
     mlir.mlirRegisterAllPasses();
 
     const ctx = mlir.mlirContextCreate();
-    const reg = mlir.mlirDialectRegistryCreate();
-    mlir.mlirRegisterAllDialects(reg);
-    mlir.mlirContextAppendDialectRegistry(ctx, reg);
-    mlir.mlirDialectRegistryDestroy(reg);
-    mlir.mlirContextLoadAllAvailableDialects(ctx);
-    mlir.mlirRegisterAllLLVMTranslations(ctx);
-
-    console.log("  -> [2/6] MLIR modülü ayrıştırılıyor...");
-    const buf = Buffer.from(mlirSource, "utf8");
-    const mod = mlir.mlirModuleCreateParse(ctx, buf, BigInt(buf.length));
-    if (!mod) {
-      mlir.mlirContextDestroy(ctx);
-      throw new Error("[Engine] MLIR ayrıştırma hatası! Sözdizimi geçersiz.");
+    if (!ctx) {
+      throw new Error("[Engine] MLIR Context oluşturulamadı!");
+    }
+    if (isWin32 && typeof mlir.mlirContextEnableMultithreading === "function") {
+      // Windows libwinpthread + MLIR thread-pool yarışı/çökmesini önle
+      mlir.mlirContextEnableMultithreading(ctx, 0);
     }
 
-    const op = mlir.mlirModuleGetOperation(mod);
-    if (!mlir.mlirOperationVerify(op)) {
-      mlir.mlirModuleDestroy(mod);
-      mlir.mlirContextDestroy(ctx);
-      throw new Error("[Engine] MLIR Operasyon doğrulaması başarısız!");
-    }
+    let mod = null;
+    let pm = null;
+    let llvmCtx = null;
+    let llvmMod = null;
+    let tm = null;
+    let ee = null;
+    let ownershipTransferredToMCJIT = false;
 
-    console.log("  -> [3/6] PassManager lowering pipeline yürütülüyor...");
-    const pm = mlir.mlirPassManagerCreate(ctx);
-    const opm = mlir.mlirPassManagerGetAsOpPassManager(pm);
-
-    const pipelineStr = [
-      "convert-vector-to-llvm",
-      "convert-math-to-llvm",
-      "convert-scf-to-cf",
-      "convert-cf-to-llvm",
-      "convert-arith-to-llvm",
-      "convert-func-to-llvm",
-      "reconcile-unrealized-casts",
-    ].join(",");
-
-    const pipelineBuf = Buffer.from(pipelineStr, "utf8");
-    const addStatus = mlir.mlirOpPassManagerAddPipeline(
-      opm,
-      pipelineBuf,
-      BigInt(pipelineBuf.length),
-      null,
-      null
-    );
-
-    if (addStatus === 0) {
-      mlir.mlirPassManagerDestroy(pm);
-      mlir.mlirModuleDestroy(mod);
-      mlir.mlirContextDestroy(ctx);
-      throw new Error("[Engine] Pass pipeline oluşturulamadı!");
-    }
-
-    const runStatus = mlir.mlirPassManagerRunOnOp(pm, op);
-    if (runStatus === 0) {
-      mlir.mlirPassManagerDestroy(pm);
-      mlir.mlirModuleDestroy(mod);
-      mlir.mlirContextDestroy(ctx);
-      throw new Error("[Engine] MLIR lowering pass'leri başarısız oldu!");
-    }
-
-    console.log("  -> [4/6] MLIR'dan LLVM IR modülüne çevriliyor...");
-    console.log(`     MLIR Lib: ${libMLIR}`);
-    console.log(`     LLVM Lib: ${libLLVM}`);
-
-    const llvmCtx = llvm.LLVMContextCreate();
-    const llvmMod = mlir.mlirTranslateModuleToLLVMIR(op, llvmCtx);
-    if (!llvmMod) {
-      mlir.mlirPassManagerDestroy(pm);
-      mlir.mlirModuleDestroy(mod);
-      mlir.mlirContextDestroy(ctx);
-      llvm.LLVMContextDispose(llvmCtx);
-      throw new Error("[Engine] LLVM IR çevirisi başarısız!");
-    }
-
-    // Target alt sistemlerini başlat (X86, WebAssembly, AArch64, ARM, RISCV)
-    llvm.LLVMInitializeX86TargetInfo();
-    llvm.LLVMInitializeX86Target();
-    llvm.LLVMInitializeX86TargetMC();
-    llvm.LLVMInitializeX86AsmPrinter();
-
-    llvm.LLVMInitializeWebAssemblyTargetInfo();
-    llvm.LLVMInitializeWebAssemblyTarget();
-    llvm.LLVMInitializeWebAssemblyTargetMC();
-    llvm.LLVMInitializeWebAssemblyAsmPrinter();
-
-    llvm.LLVMInitializeAArch64TargetInfo();
-    llvm.LLVMInitializeAArch64Target();
-    llvm.LLVMInitializeAArch64TargetMC();
-    llvm.LLVMInitializeAArch64AsmPrinter();
-
-    llvm.LLVMInitializeARMTargetInfo();
-    llvm.LLVMInitializeARMTarget();
-    llvm.LLVMInitializeARMTargetMC();
-    llvm.LLVMInitializeARMAsmPrinter();
-
-    const targetInfo = options.targetInfo || TargetManager.resolve({
-      target: options.target,
-      format: options.format,
-      outputFile,
-      jit: options.jit,
-      linkMode: options.linkMode,
-    });
-
-    if (options.dumpLLVM) {
-      console.log("\n=== LLVM IR ===");
-      const dumpPath = outputFile ? `${outputFile}.ll` : "dump.ll";
-      const dumpPathBuf = Buffer.from(dumpPath + "\0", "utf8");
-      const errOut = Buffer.alloc(8);
-      llvm.LLVMPrintModuleToFile(llvmMod, dumpPathBuf, errOut);
-      if (existsSync(dumpPath)) {
-        console.log(readFileSync(dumpPath, "utf8"));
+    const freeLlvmErr = (errBuf) => {
+      const msgPtr = errBuf.readBigUInt64LE(0);
+      if (msgPtr !== 0n) {
+        llvm.LLVMDisposeMessage(msgPtr);
+        errBuf.writeBigUInt64LE(0n, 0);
       }
-    }
+    };
 
-    // 1. JIT ÇALIŞTIRMA MODU (Sıfır Dosya, Doğrudan Bellekte Yürütme)
-    if (options.jit) {
-      console.log("  -> [5/6] [JIT] MCJIT Execution Engine hazırlanıyor...");
-      llvm.LLVMLinkInMCJIT();
+    try {
+      const reg = mlir.mlirDialectRegistryCreate();
+      mlir.mlirRegisterAllDialects(reg);
+      mlir.mlirContextAppendDialectRegistry(ctx, reg);
+      mlir.mlirDialectRegistryDestroy(reg);
+      mlir.mlirContextLoadAllAvailableDialects(ctx);
+      mlir.mlirRegisterAllLLVMTranslations(ctx);
 
-      const eeOut = Buffer.alloc(8);
-      const errOut = Buffer.alloc(8);
-      // MCJIT motorunu doğrudan bellek modülü üzerine kur
-      const jitStatus = llvm.LLVMCreateMCJITCompilerForModule(eeOut, llvmMod, null, 0n, errOut);
-      if (jitStatus !== 0) {
-        throw new Error("[Engine] MCJIT oluşturulamadı!");
+      console.log("  -> [2/6] MLIR modülü ayrıştırılıyor...");
+      const buf = Buffer.from(mlirSource, "utf8");
+      mod = isWin32
+        ? mlir.mlirModuleCreateParse(ctx, makeMlirStringRef(buf))
+        : mlir.mlirModuleCreateParse(ctx, buf, BigInt(buf.length));
+      if (!mod) {
+        throw new Error("[Engine] MLIR ayrıştırma hatası! Sözdizimi geçersiz.");
       }
 
-      const ee = eeOut.readBigUInt64LE(0);
-      console.log("  -> [6/6] [JIT] @main fonksiyonu bellekten çalıştırılıyor...\n");
-
-      const fnNameBuf = Buffer.from("main\0", "utf8");
-      const fnOut = Buffer.alloc(8);
-      const findStatus = llvm.LLVMFindFunction(ee, fnNameBuf, fnOut);
-      if (findStatus !== 0) {
-        llvm.LLVMDisposeExecutionEngine(ee);
-        throw new Error("[Engine] JIT: @main fonksiyonu bulunamadı!");
+      const op = mlir.mlirModuleGetOperation(mod);
+      if (!mlir.mlirOperationVerify(op)) {
+        throw new Error("[Engine] MLIR Operasyon doğrulaması başarısız!");
       }
 
-      const fnVal = fnOut.readBigUInt64LE(0);
+      console.log("  -> [3/6] PassManager lowering pipeline yürütülüyor...");
+      pm = mlir.mlirPassManagerCreate(ctx);
+      const opm = mlir.mlirPassManagerGetAsOpPassManager(pm);
 
-      try {
-        // Doğrudan bellek üzerinden @main() çalıştır
+      const pipelineStr = [
+        "convert-vector-to-llvm",
+        "convert-math-to-llvm",
+        "convert-scf-to-cf",
+        "convert-cf-to-llvm",
+        "convert-arith-to-llvm",
+        "convert-func-to-llvm",
+        "reconcile-unrealized-casts",
+      ].join(",");
+
+      const pipelineBuf = Buffer.from(pipelineStr, "utf8");
+      const addStatus = isWin32
+        ? mlir.mlirOpPassManagerAddPipeline(
+            opm,
+            makeMlirStringRef(pipelineBuf),
+            null,
+            null
+          )
+        : mlir.mlirOpPassManagerAddPipeline(
+            opm,
+            pipelineBuf,
+            BigInt(pipelineBuf.length),
+            null,
+            null
+          );
+
+      if (addStatus === 0) {
+        throw new Error("[Engine] Pass pipeline oluşturulamadı!");
+      }
+
+      const runStatus = mlir.mlirPassManagerRunOnOp(pm, op);
+      if (runStatus === 0) {
+        throw new Error("[Engine] MLIR lowering pass'leri başarısız oldu!");
+      }
+
+      console.log("  -> [4/6] MLIR'dan LLVM IR modülüne çevriliyor...");
+      console.log(`     MLIR Lib: ${libMLIR}`);
+      console.log(`     LLVM Lib: ${libLLVM}`);
+
+      llvmCtx = llvm.LLVMContextCreate();
+      llvmMod = mlir.mlirTranslateModuleToLLVMIR(op, llvmCtx);
+      if (!llvmMod) {
+        throw new Error("[Engine] LLVM IR çevirisi başarısız!");
+      }
+
+      // Target alt sistemlerini başlat (X86, WebAssembly, AArch64, ARM, RISCV)
+      llvm.LLVMInitializeX86TargetInfo();
+      llvm.LLVMInitializeX86Target();
+      llvm.LLVMInitializeX86TargetMC();
+      llvm.LLVMInitializeX86AsmPrinter();
+
+      llvm.LLVMInitializeWebAssemblyTargetInfo();
+      llvm.LLVMInitializeWebAssemblyTarget();
+      llvm.LLVMInitializeWebAssemblyTargetMC();
+      llvm.LLVMInitializeWebAssemblyAsmPrinter();
+
+      llvm.LLVMInitializeAArch64TargetInfo();
+      llvm.LLVMInitializeAArch64Target();
+      llvm.LLVMInitializeAArch64TargetMC();
+      llvm.LLVMInitializeAArch64AsmPrinter();
+
+      llvm.LLVMInitializeARMTargetInfo();
+      llvm.LLVMInitializeARMTarget();
+      llvm.LLVMInitializeARMTargetMC();
+      llvm.LLVMInitializeARMAsmPrinter();
+
+      const targetInfo = options.targetInfo || TargetManager.resolve({
+        target: options.target,
+        format: options.format,
+        outputFile,
+        jit: options.jit,
+        linkMode: options.linkMode,
+      });
+
+      if (options.dumpLLVM) {
+        console.log("\n=== LLVM IR ===");
+        const dumpPath = outputFile ? `${outputFile}.ll` : "dump.ll";
+        const dumpPathBuf = Buffer.from(dumpPath + "\0", "utf8");
+        const dumpErrOut = Buffer.alloc(8);
+        const printStatus = llvm.LLVMPrintModuleToFile(llvmMod, dumpPathBuf, dumpErrOut);
+        if (printStatus !== 0) {
+          freeLlvmErr(dumpErrOut);
+          throw new Error(`[Engine] LLVM IR dosyaya yazılamadı: ${dumpPath}`);
+        }
+        if (existsSync(dumpPath)) {
+          console.log(readFileSync(dumpPath, "utf8"));
+        }
+      }
+
+      // 1. JIT ÇALIŞTIRMA MODU (Sıfır Dosya, Doğrudan Bellekte Yürütme)
+      if (options.jit) {
+        console.log("  -> [5/6] [JIT] MCJIT Execution Engine hazırlanıyor...");
+        llvm.LLVMLinkInMCJIT();
+
+        const eeOut = Buffer.alloc(8);
+        const errOut = Buffer.alloc(8);
+        const jitStatus = llvm.LLVMCreateMCJITCompilerForModule(eeOut, llvmMod, null, 0n, errOut);
+        if (jitStatus !== 0) {
+          freeLlvmErr(errOut);
+          throw new Error("[Engine] MCJIT oluşturulamadı!");
+        }
+
+        ownershipTransferredToMCJIT = true;
+        ee = eeOut.readBigUInt64LE(0);
+        console.log("  -> [6/6] [JIT] @main fonksiyonu bellekten çalıştırılıyor...\n");
+
+        const fnNameBuf = Buffer.from("main\0", "utf8");
+        const fnOut = Buffer.alloc(8);
+        const findStatus = llvm.LLVMFindFunction(ee, fnNameBuf, fnOut);
+        if (findStatus !== 0) {
+          throw new Error("[Engine] JIT: @main fonksiyonu bulunamadı!");
+        }
+
+        const fnVal = fnOut.readBigUInt64LE(0);
         const retGeneric = llvm.LLVMRunFunction(ee, fnVal, 0, null);
         const exitCode = llvm.LLVMGenericValueToInt(retGeneric, 1);
         llvm.LLVMDisposeGenericValue(retGeneric);
         console.log(`\n[JIT] Çalışma başarıyla tamamlandı (Exit Code: ${exitCode})`);
-      } finally {
-        llvm.LLVMDisposeExecutionEngine(ee);
-        llvm.LLVMContextDispose(llvmCtx);
-        mlir.mlirPassManagerDestroy(pm);
-        mlir.mlirModuleDestroy(mod);
-        mlir.mlirContextDestroy(ctx);
+        return;
       }
-      return;
-    }
 
-    // 2. AOT DERLEME MODU (Doğrudan RAM'den Nesne Dosyasına)
-    console.log(`  -> [5/6] [AOT] LLVM TargetMachine ile doğrudan nesne dosyası üretiliyor (Hedef: ${targetInfo.triple}, Format: ${targetInfo.format})...`);
-    const tripleBuf = Buffer.from(targetInfo.tripleWithNull, "utf8");
-    const targetOut = Buffer.alloc(8);
-    const errOut = Buffer.alloc(8);
+      // 2. AOT DERLEME MODU (Doğrudan RAM'den Nesne Dosyasına)
+      console.log(`  -> [5/6] [AOT] LLVM TargetMachine ile doğrudan nesne dosyası üretiliyor (Hedef: ${targetInfo.triple}, Format: ${targetInfo.format})...`);
+      const tripleBuf = Buffer.from(targetInfo.tripleWithNull, "utf8");
+      const targetOut = Buffer.alloc(8);
+      const errOut = Buffer.alloc(8);
 
-    const getTargetStatus = llvm.LLVMGetTargetFromTriple(tripleBuf, targetOut, errOut);
-    if (getTargetStatus !== 0) {
-      throw new Error(
-        `[Engine] LLVM kütüphaneniz bu hedef mimariyi desteklemiyor (${targetInfo.triple}). ` +
-        `LLVM kurulurken hedef mimari etkinleştirilmemiş olabilir.`
+      const getTargetStatus = llvm.LLVMGetTargetFromTriple(tripleBuf, targetOut, errOut);
+      if (getTargetStatus !== 0) {
+        freeLlvmErr(errOut);
+        throw new Error(
+          `[Engine] LLVM kütüphaneniz bu hedef mimariyi desteklemiyor (${targetInfo.triple}). ` +
+          `LLVM kurulurken hedef mimari etkinleştirilmemiş olabilir.`
+        );
+      }
+      const target = targetOut.readBigUInt64LE(0);
+
+      const emptyBuf = Buffer.from("\0", "utf8");
+      const cpuBuf = Buffer.from("generic\0", "utf8");
+      tm = llvm.LLVMCreateTargetMachine(
+        target,
+        tripleBuf,
+        cpuBuf,
+        emptyBuf,
+        2, // LLVMCodeGenLevelDefault
+        targetInfo.relocMode,
+        0  // LLVMCodeModelDefault
       );
-    }
-    const target = targetOut.readBigUInt64LE(0);
+      if (!tm) {
+        throw new Error(`[Engine] LLVMTargetMachine oluşturulamadı (${targetInfo.triple})!`);
+      }
 
-    const emptyBuf = Buffer.from("\0", "utf8");
-    const cpuBuf = Buffer.from("generic\0", "utf8");
-    const tm = llvm.LLVMCreateTargetMachine(
-      target,
-      tripleBuf,
-      cpuBuf,
-      emptyBuf,
-      2, // LLVMCodeGenLevelDefault
-      targetInfo.relocMode,
-      0  // LLVMCodeModelDefault
-    );
+      const outExt = path.extname(outputFile);
+      const objExt = targetInfo.isWindows && targetInfo.linkerFlavor === "link_coff" ? ".obj" : ".o";
+      const objFile = outExt && outExt !== objExt
+        ? outputFile.slice(0, -outExt.length) + objExt
+        : (outExt === objExt ? outputFile : `${outputFile}${objExt}`);
+      const objFileBuf = Buffer.from(objFile + "\0", "utf8");
 
-    // Tipik derleyici davranışı: .o/.obj dosyası çıktı adına göre belirlenir ve kalıcıdır
-    const outExt = path.extname(outputFile);
-    const objExt = targetInfo.isWindows && targetInfo.linkerFlavor === "link_coff" ? ".obj" : ".o";
-    const objFile = outExt && outExt !== objExt
-      ? outputFile.slice(0, -outExt.length) + objExt
-      : (outExt === objExt ? outputFile : `${outputFile}${objExt}`);
-    const objFileBuf = Buffer.from(objFile + "\0", "utf8");
+      const emitErrOut = Buffer.alloc(8);
+      const emitStatus = llvm.LLVMTargetMachineEmitToFile(tm, llvmMod, objFileBuf, 1, emitErrOut);
+      if (emitStatus !== 0) {
+        freeLlvmErr(emitErrOut);
+        throw new Error(`[Engine] LLVM doğrudan ${objExt} dosyasına derleyemedi!`);
+      }
 
-    // LLVMCodeGenFileType: 1 = LLVMObjectFile (.o / .obj)
-    const emitStatus = llvm.LLVMTargetMachineEmitToFile(tm, llvmMod, objFileBuf, 1, errOut);
-    if (emitStatus !== 0) {
-      throw new Error(`[Engine] LLVM doğrudan ${objExt} dosyasına derleyemedi!`);
-    }
-
-    console.log(`  -> [6/6] [In-Process LLD] ${targetInfo.linkerFlavor} ile bağlanıyor (Format: ${targetInfo.format})...`);
-    try {
+      console.log(`  -> [6/6] [In-Process LLD] ${targetInfo.linkerFlavor} ile bağlanıyor (Format: ${targetInfo.format})...`);
       const linkerArgs = TargetManager.getLinkerArgs(targetInfo, objFile, outputFile, options);
 
-      // const char** argv pointer dizisini bellekte inşa et
       const argBuffers = linkerArgs.map((arg) => Buffer.from(arg + "\0", "utf8"));
       const argvBuf = Buffer.alloc(linkerArgs.length * 8);
 
@@ -341,11 +474,12 @@ export class CompilerEngine {
       }
       console.log(`  -> [Nesne Dosyası] ${objFile} saklandı.`);
     } finally {
-      llvm.LLVMDisposeTargetMachine(tm);
-      llvm.LLVMDisposeModule(llvmMod);
-      llvm.LLVMContextDispose(llvmCtx);
-      mlir.mlirPassManagerDestroy(pm);
-      mlir.mlirModuleDestroy(mod);
+      if (ee) llvm.LLVMDisposeExecutionEngine(ee);
+      if (tm) llvm.LLVMDisposeTargetMachine(tm);
+      if (llvmMod && !ownershipTransferredToMCJIT) llvm.LLVMDisposeModule(llvmMod);
+      if (llvmCtx) llvm.LLVMContextDispose(llvmCtx);
+      if (pm) mlir.mlirPassManagerDestroy(pm);
+      if (mod) mlir.mlirModuleDestroy(mod);
       mlir.mlirContextDestroy(ctx);
     }
   }

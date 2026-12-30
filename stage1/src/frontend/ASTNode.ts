@@ -1,7 +1,6 @@
 // stage1/src/frontend/ASTNode.ts
 // Hafif, yüksek performanslı ve LLVM JSON C-ABI tabanlı ESTree AST Düğümü
-
-import "../../../libbridge.so";
+// Platform-bağımsız bağlantı: libbridge (.so / .dll) -L/-l veya hedef bağlayıcı ile bağlanır.
 
 export declare function rts_json_parse(jsonStr: pointer): pointer;
 export declare function rts_json_free(doc: pointer): void;
@@ -16,28 +15,28 @@ export declare function rts_json_array_get(node: pointer, idx: i32): pointer;
 
 export class ASTNode {
   doc: pointer;
-  raw: pointer;
+  rawPtr: pointer;
   idx: number;
   parentArr: ASTNode;
 
-  constructor(doc: pointer, raw: pointer) {
+  constructor(doc: pointer, rawPtr: pointer) {
     this.doc = doc;
-    this.raw = raw;
+    this.rawPtr = rawPtr;
     this.idx = -1;
     this.parentArr = null;
   }
 
   get(key: string): ASTNode {
-    if (this.raw === null) return null;
-    let p: pointer = rts_json_object_get(this.raw, key as pointer);
+    if (this.rawPtr === null) return null;
+    let p: pointer = rts_json_object_get(this.rawPtr, key as pointer);
     if (p === null) return null;
     if (rts_json_get_kind(p) === 0) return null;
     return new ASTNode(this.doc, p);
   }
 
   at(idx: number): ASTNode {
-    if (this.raw === null) return null;
-    let p: pointer = rts_json_array_get(this.raw, idx as i32);
+    if (this.rawPtr === null) return null;
+    let p: pointer = rts_json_array_get(this.rawPtr, idx as i32);
     if (p === null) return null;
     let node = new ASTNode(this.doc, p);
     node.idx = idx;
@@ -46,15 +45,27 @@ export class ASTNode {
   }
 
   size(): number {
-    if (this.raw === null) return 0;
-    return rts_json_array_size(this.raw) as number;
+    if (this.rawPtr === null) return 0;
+    return rts_json_array_size(this.rawPtr) as number;
   }
 
   asString(): string {
-    if (this.raw === null || this.doc === null) return "";
-    let p: pointer = rts_json_get_string(this.doc, this.raw);
+    if (this.rawPtr === null || this.doc === null) return "";
+    let p: pointer = rts_json_get_string(this.doc, this.rawPtr);
     if (p === null) return "";
-    return p as string;
+    // Doküman ömrü sona erdikten (rts_json_free) sonra use-after-free olmaması için kopyala
+    let len: number = 0;
+    while (ptr_read_u8(p, len) !== 0) {
+      len = len + 1;
+    }
+    if (len === 0) return "";
+    let copy: pointer = malloc(len + 1);
+    if (copy === null) return "";
+    for (let i: number = 0; i < len; i++) {
+      ptr_write_u8(copy, i, ptr_read_u8(p, i));
+    }
+    ptr_write_u8(copy, len, 0);
+    return copy as string;
   }
 
   getString(key: string): string {
@@ -64,18 +75,18 @@ export class ASTNode {
   }
 
   asNumber(): number {
-    if (this.raw === null) return 0;
-    return rts_json_get_number(this.raw) as number;
+    if (this.rawPtr === null) return 0;
+    return rts_json_get_number(this.rawPtr) as number;
   }
 
   asBoolean(): boolean {
-    if (this.raw === null) return false;
-    return rts_json_get_bool(this.raw);
+    if (this.rawPtr === null) return false;
+    return rts_json_get_bool(this.rawPtr);
   }
 
   kindInt(): number {
-    if (this.raw === null) return 0;
-    return rts_json_get_kind(this.raw) as number;
+    if (this.rawPtr === null) return 0;
+    return rts_json_get_kind(this.rawPtr) as number;
   }
 
   // --- ESTREE ÖZELLİK VE GETTER KÖPRÜLERİ ---

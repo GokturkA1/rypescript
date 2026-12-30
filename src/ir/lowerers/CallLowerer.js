@@ -199,9 +199,15 @@ export class CallLowerer {
 
       if (expr.callee.type === "Identifier" && expr.callee.name === "spawn") {
         this.builder.markFeature("threads");
-        const fnArg = expr.arguments[0];
+        const fnArg = expr.arguments?.[0];
+        if (!fnArg || fnArg.type !== "Identifier") {
+          throw new Error("[Concurrency] spawn() ilk argümanı bir fonksiyon tanımlayıcısı olmalıdır!");
+        }
         const targetFnName = fnArg.name;
         const targetMeta = this.functionRegistry.get(targetFnName);
+        if (!targetMeta) {
+          throw new Error(`[Concurrency] spawn() tanımsız fonksiyon: '${targetFnName}'`);
+        }
         const runnerName = `__spawn_runner_${targetFnName}`;
 
         this.spawnRunners.set(targetFnName, {
@@ -220,7 +226,10 @@ export class CallLowerer {
 
         let argSSA = nullAttr;
         if (expr.arguments[1]) {
-          const customArg = this.lowerExpression(expr.arguments[1]);
+          let customArg = this.lowerExpression(expr.arguments[1]);
+          if (customArg.type !== "!llvm.ptr") {
+            customArg = this.coerceType(customArg, "!llvm.ptr");
+          }
           argSSA = customArg.ssa || customArg.ptr;
         }
 
@@ -242,14 +251,19 @@ export class CallLowerer {
       ) {
         this.builder.markFeature("threads");
         const thVal = this.lowerExpression(expr.arguments[0]);
-        const thId = this.builder.load(thVal.ptr || thVal.ssa, "i64");
+        const thPtr = thVal.ptr || thVal.ssa;
         const nullPtr = this.builder.nextSSA();
         this.builder.emit(`${nullPtr} = llvm.mlir.zero : !llvm.ptr`);
-        const joinRes = this.builder.nextSSA();
-        this.builder.emit(
-          `${joinRes} = llvm.call @pthread_join(${thId.ssa}, ${nullPtr}) : (i64, !llvm.ptr) -> i32`
-        );
-        this.builder.emitFree(thVal.ptr || thVal.ssa);
+        const isValid = this.builder.nextSSA();
+        this.builder.emit(`${isValid} = llvm.icmp "ne" ${thPtr}, ${nullPtr} : !llvm.ptr`);
+        this.builder.createIf({ ssa: isValid, type: "i1" }, () => {
+          const thId = this.builder.load(thPtr, "i64");
+          const joinRes = this.builder.nextSSA();
+          this.builder.emit(
+            `${joinRes} = llvm.call @pthread_join(${thId.ssa}, ${nullPtr}) : (i64, !llvm.ptr) -> i32`
+          );
+          this.builder.emitFree(thPtr);
+        });
         return { ssa: "", type: "none" };
       }
 
@@ -304,7 +318,7 @@ export class CallLowerer {
           throw new Error(`[Result] '${sName}' tipi bulunamadı!`);
         }
 
-        const byteSize = Math.max(structMeta.fields.length * 8, 8);
+        const byteSize = this.astLowerer.memoryLowerer.estimateStructByteSize(structMeta);
         const slot = this.builder.allocateHeap(byteSize);
         const okConst = this.builder.createConstant(1, "i1");
         const okPtr = this.builder.nextSSA();
@@ -355,7 +369,7 @@ export class CallLowerer {
           throw new Error(`[Result] '${sName}' tipi bulunamadı!`);
         }
 
-        const byteSize = Math.max(structMeta.fields.length * 8, 8);
+        const byteSize = this.astLowerer.memoryLowerer.estimateStructByteSize(structMeta);
         const slot = this.builder.allocateHeap(byteSize);
         const okConst = this.builder.createConstant(0, "i1");
         const okPtr = this.builder.nextSSA();
@@ -499,21 +513,17 @@ export class CallLowerer {
 
       if (expr.callee.type === "MemberExpression" && expr.callee.object.type === "Super") {
         const thisSym = this.symbolTable.get("this");
-        const classMeta = this.structRegistry.get(thisSym.structName);
+        const classMeta = thisSym ? this.structRegistry.get(thisSym.structName) : null;
+        if (!classMeta || !classMeta.superClass) {
+          throw new Error("[Lowering] super çağrısı yalnızca alt sınıf içinde kullanılabilir!");
+        }
         const methodName = expr.callee.property.name || expr.callee.property.value;
         const targetFn = `@${classMeta.superClass}_${methodName}`;
 
         const parentMeta = this.structRegistry.get(classMeta.superClass);
         const mMeta = parentMeta?.methods.get(methodName);
 
-        const args = expr.arguments ? expr.arguments.map((a, i) => {
-          let val = this.lowerExpression(a);
-          const paramMeta = mMeta?.params?.[i];
-          if (paramMeta && !val.isFunction) {
-            val = this.coerceType(val, paramMeta.type);
-          }
-          return val;
-        }) : [];
+        const args = this.lowerCallArguments(mMeta?.params, expr.arguments);
         const allArgsSSA = [thisSym.ptr, ...args.map((a) => a.ssa || a.ptr)];
         const allArgsType = ["!llvm.ptr", ...args.map((a) => a.type)];
 
@@ -731,7 +741,7 @@ export class CallLowerer {
             const key = this.lowerExpression(expr.arguments[0]);
             const val = this.lowerExpression(expr.arguments[1]);
             if (val.isString || val.type === "!llvm.ptr") {
-              this.builder.emit(`func.call @rts_map_set_str_str(${base.ptr || base.ssa}, ${key.ssa || key.ptr}, ${val.ssa || val.ptr}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> ()`);
+              this.builder.emit(`func.call @rts_map_set_str_ptr(${base.ptr || base.ssa}, ${key.ssa || key.ptr}, ${val.ssa || val.ptr}) : (!llvm.ptr, !llvm.ptr, !llvm.ptr) -> ()`);
             } else {
               const valF64 = this.coerceType(val, "f64");
               this.builder.emit(`func.call @rts_map_set_str_f64(${base.ptr || base.ssa}, ${key.ssa || key.ptr}, ${valF64.ssa}) : (!llvm.ptr, !llvm.ptr, f64) -> ()`);
@@ -741,7 +751,7 @@ export class CallLowerer {
             const key = this.lowerExpression(expr.arguments[0]);
             const ssa = this.builder.nextSSA();
             if (base.valType === "string") {
-              this.builder.emit(`${ssa} = func.call @rts_map_get_str_str(${base.ptr || base.ssa}, ${key.ssa || key.ptr}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr`);
+              this.builder.emit(`${ssa} = func.call @rts_map_get_str_ptr(${base.ptr || base.ssa}, ${key.ssa || key.ptr}) : (!llvm.ptr, !llvm.ptr) -> !llvm.ptr`);
               return { ssa, ptr: ssa, type: "!llvm.ptr", isString: true };
             } else {
               this.builder.emit(`${ssa} = func.call @rts_map_get_str_f64(${base.ptr || base.ssa}, ${key.ssa || key.ptr}) : (!llvm.ptr, !llvm.ptr) -> f64`);
@@ -1108,6 +1118,7 @@ export class CallLowerer {
           innerRetType: fnMeta?.innerRetType || "f64",
           structName: fnMeta?.structRetName || null,
           isString: fnMeta?.isRetString || false,
+          isUnion: Boolean(fnMeta?.isRetUnion),
           isHeap: retType === "!llvm.ptr",
         };
       }

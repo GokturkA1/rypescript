@@ -18,24 +18,43 @@ export class HeaderGenerator {
     return "void*";
   }
 
-  static cTypeToMlir(cType) {
+  static cTypeToMlir(cType, targetInfo = null) {
     const clean = cType.replace(/\s+/g, " ").trim();
     if (clean.includes("*")) return "!llvm.ptr";
+    const isWindows = Boolean(targetInfo?.isWindows);
     switch (clean) {
       case "double":
         return "f64";
       case "float":
         return "f32";
+      case "char":
+      case "signed char":
+      case "unsigned char":
+      case "int8_t":
+      case "uint8_t":
+        return "i8";
+      case "short":
+      case "unsigned short":
+      case "int16_t":
+      case "uint16_t":
+        return "i16";
       case "int":
+      case "unsigned int":
       case "int32_t":
       case "uint32_t":
-      case "short":
         return "i32";
+      case "long":
+      case "unsigned long":
+      case "signed long":
+        // Linux LP64: 64-bit, Windows LLP64: 32-bit
+        return isWindows ? "i32" : "i64";
       case "int64_t":
       case "uint64_t":
-      case "long":
       case "long long":
+      case "unsigned long long":
       case "size_t":
+      case "ssize_t":
+      case "ptrdiff_t":
         return "i64";
       case "bool":
       case "_Bool":
@@ -106,13 +125,14 @@ export class HeaderGenerator {
     // 3. C-Style Enum & Bitflags Tanımları
     for (const [name, meta] of enumRegistry.entries()) {
       if (meta.kind === "numeric") {
-        lines.push(`typedef enum {`);
         const entries = [];
         for (const [mName, mVal] of meta.members.entries()) {
           if (!mVal.isString) {
             entries.push(`    ${name}_${mName} = ${mVal.value}`);
           }
         }
+        if (entries.length === 0) continue;
+        lines.push(`typedef enum {`);
         lines.push(entries.join(",\n"));
         lines.push(`} ${name};`, "");
       }
@@ -179,7 +199,8 @@ export class HeaderGenerator {
 
       if (["typedef", "return", "if", "while"].includes(rawRet)) continue;
 
-      const retType = this.cTypeToMlir(rawRet);
+      const targetInfo = builder?.targetInfo || null;
+      const retType = this.cTypeToMlir(rawRet, targetInfo);
       const isRetString = rawRet.includes("char*");
 
       const params = [];
@@ -193,7 +214,7 @@ export class HeaderGenerator {
           const parts = trimmed.split(/\s+/);
           const pName = parts[parts.length - 1].replace(/^\*+/, "") || `arg_${idx}`;
           const pTypeStr = trimmed.slice(0, trimmed.lastIndexOf(pName)).trim() || parts[0];
-          const mlirType = this.cTypeToMlir(pTypeStr);
+          const mlirType = this.cTypeToMlir(pTypeStr, targetInfo);
           const isString = pTypeStr.includes("char*");
 
           params.push({ name: pName, type: mlirType, isString });

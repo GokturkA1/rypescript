@@ -49,8 +49,17 @@ export class StatementLowerer {
   lowerStatement(stmt) {
     switch (stmt.type) {
       case "TryStatement": {
-        // Eğer sadece try {} finally {} ise setjmp/longjmp ek yüküne girmeden doğrudan defer çalıştır!
-        if (!stmt.handler && stmt.finalizer) {
+        const hasThrowInNode = (node) => {
+          let found = false;
+          this.astLowerer.walkAST(node, (n) => {
+            if (found || !n) return;
+            if (n.type === "ThrowStatement") found = true;
+          });
+          return found;
+        };
+
+        // Eğer sadece try {} finally {} ise ve içinde throw yoksa setjmp/longjmp ek yüküne girmeden defer çalıştır!
+        if (!stmt.handler && stmt.finalizer && !hasThrowInNode(stmt.block)) {
           this.enterScope(false);
           const currentScope = this.scopeStack[this.scopeStack.length - 1];
           currentScope.deferrals.push(stmt.finalizer);
@@ -59,15 +68,32 @@ export class StatementLowerer {
           break;
         }
 
+        const isFinallyOnlyWithThrow = !stmt.handler && Boolean(stmt.finalizer);
+
         this.builder.markFeature("exceptions");
-        const localJmpBuf = this.builder.allocateStack("!llvm.array<200 x i8>");
+        const isWinJmp = Boolean(this.builder.targetInfo?.isWindows);
+        let localJmpBufPtr;
+        if (isWinJmp) {
+          const c1 = this.builder.createConstant(1, "i32");
+          localJmpBufPtr = this.builder.nextSSA();
+          this.builder.emit(`${localJmpBufPtr} = llvm.alloca ${c1.ssa} x !llvm.array<256 x i8> {alignment = 16 : i64} : (i32) -> !llvm.ptr`);
+        } else {
+          const localJmpBuf = this.builder.allocateStack("!llvm.array<200 x i8>");
+          localJmpBufPtr = localJmpBuf.ptr;
+        }
         const gJmpBufAddr = this.builder.nextSSA();
         this.builder.emit(`${gJmpBufAddr} = llvm.mlir.addressof @rts_current_jmpbuf : !llvm.ptr`);
         const prevJmpBuf = this.builder.load(gJmpBufAddr, "!llvm.ptr");
-        this.builder.store(gJmpBufAddr, { ssa: localJmpBuf.ptr, type: "!llvm.ptr" });
+        this.builder.store(gJmpBufAddr, { ssa: localJmpBufPtr, type: "!llvm.ptr" });
 
         const setjmpRes = this.builder.nextSSA();
-        this.builder.emit(`${setjmpRes} = llvm.call @setjmp(${localJmpBuf.ptr}) : (!llvm.ptr) -> i32`);
+        if (isWinJmp) {
+          const nullFrame = this.builder.nextSSA();
+          this.builder.emit(`${nullFrame} = llvm.mlir.zero : !llvm.ptr`);
+          this.builder.emit(`${setjmpRes} = llvm.call @_setjmp(${localJmpBufPtr}, ${nullFrame}) : (!llvm.ptr, !llvm.ptr) -> i32`);
+        } else {
+          this.builder.emit(`${setjmpRes} = llvm.call @setjmp(${localJmpBufPtr}) : (!llvm.ptr) -> i32`);
+        }
 
         const zero = this.builder.createConstant(0, "i32");
         const cmp = this.builder.createComparison("==", { ssa: setjmpRes, type: "i32" }, zero);
@@ -82,8 +108,10 @@ export class StatementLowerer {
           cmp,
           () => {
             this.enterScope(false);
+            const tryScope = this.scopeStack[this.scopeStack.length - 1];
+            tryScope.jmpBufRestores = tryScope.jmpBufRestores || [];
+            tryScope.jmpBufRestores.push({ gJmpBufAddr, prevJmpBuf });
             this.lowerStatement(stmt.block);
-            this.builder.store(gJmpBufAddr, prevJmpBuf);
             this.exitScope();
           },
           stmt.handler
@@ -110,6 +138,43 @@ export class StatementLowerer {
 
                 if (prevSym) this.symbolTable.set(paramName, prevSym);
                 else this.symbolTable.delete(paramName);
+                this.exitScope();
+              }
+            : isFinallyOnlyWithThrow
+            ? () => {
+                // try { throw ... } finally { ... }: dış catch'i geri yükle, finally'yi çalıştır, ardından yeniden fırlat
+                this.enterScope(false);
+                this.builder.store(gJmpBufAddr, prevJmpBuf);
+                const defNode = stmt.finalizer;
+                this.astLowerer.activeDeferrals.add(defNode);
+                try {
+                  this.lowerStatement(defNode);
+                } finally {
+                  this.astLowerer.activeDeferrals.delete(defNode);
+                }
+                if (!this.builder.hasTerminated) {
+                  const rethrowBuf = this.builder.load(gJmpBufAddr, "!llvm.ptr");
+                  const nullPtr = this.builder.nextSSA();
+                  this.builder.emit(`${nullPtr} = llvm.mlir.zero : !llvm.ptr`);
+                  const isNull = this.builder.createComparison("==", rethrowBuf, { ssa: nullPtr, type: "!llvm.ptr" });
+                  this.builder.createIf(
+                    isNull,
+                    () => {
+                      const gExcAddr = this.builder.nextSSA();
+                      this.builder.emit(`${gExcAddr} = llvm.mlir.addressof @rts_current_exception : !llvm.ptr`);
+                      const excVal = this.builder.load(gExcAddr, "!llvm.ptr");
+                      this.builder.markFeature("printf");
+                      const fmtErr = this.builder.nextSSA();
+                      this.builder.emit(`${fmtErr} = llvm.mlir.addressof @fmt_uncaught_err : !llvm.ptr`);
+                      this.builder.emit(`llvm.call @printf(${fmtErr}, ${excVal.ssa}) {var_callee_type = !llvm.func<i32 (!llvm.ptr, ...)>} : (!llvm.ptr, !llvm.ptr) -> i32`);
+                      this.builder.emit(`llvm.call @abort() : () -> ()`);
+                    },
+                    () => {
+                      const one = this.builder.createConstant(1, "i32");
+                      this.builder.emit(`llvm.call @longjmp(${rethrowBuf.ssa}, ${one.ssa}) : (!llvm.ptr, i32) -> ()`);
+                    }
+                  );
+                }
                 this.exitScope();
               }
             : null
@@ -1110,10 +1175,14 @@ export class StatementLowerer {
             this.markTransferred(val.envPtr);
           }
           this.cleanupFunctionScopes();
-          this.builder.createReturn(val);
+          if (!this.builder.hasTerminated) {
+            this.builder.createReturn(val);
+          }
         } else {
           this.cleanupFunctionScopes();
-          this.builder.createReturn();
+          if (!this.builder.hasTerminated) {
+            this.builder.createReturn();
+          }
         }
         break;
       }

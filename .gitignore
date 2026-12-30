@@ -2,8 +2,12 @@
 bin/
 dump/
 playground/
+graphify-out/
 node_modules/
 libbridge.so
+libbridge.dll
+librypescript_bridge.*
+rypescript_bridge.*
 *.txt
 project_dump.js
 ast-lowerer.js
@@ -12,8 +16,16 @@ diagnostics.js
 mlir-builder.js
 REFACTOR.md
 *.o
+*.obj
 *.so
+*.dylib
+*.dll
+*.dll.a
+*.exe
 *.a
+*.lib
+*.node
+*.wasm
 *.mlir
 
 # --- İşletim Sistemi ve Editör Artıkları ---

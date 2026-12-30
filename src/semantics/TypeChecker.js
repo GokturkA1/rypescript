@@ -735,8 +735,14 @@ export class TypeChecker {
 
     // 8. Mantıksal Operatörler (&&, ||, ??)
     if (expr.type === "LogicalExpression") {
-      this.inferExpressionType(expr.left);
-      this.inferExpressionType(expr.right);
+      const leftType = this.inferExpressionType(expr.left);
+      const rightType = this.inferExpressionType(expr.right);
+      if (expr.operator === "??") {
+        if (leftType && leftType !== "null" && leftType !== "undefined" && leftType !== "unknown") {
+          return leftType;
+        }
+        return rightType || "any";
+      }
       return "boolean";
     }
 
