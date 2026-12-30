@@ -78,7 +78,6 @@ jobs:
             zlib1g-dev libzstd-dev libxml2-dev
           LLVM_CFG="$(command -v "llvm-config-${VER}" || command -v llvm-config)"
           LLVM_LIBDIR="$("$LLVM_CFG" --libdir)"
-          MLIR_SO="$(find "$LLVM_LIBDIR" /usr/lib/x86_64-linux-gnu /usr/lib -maxdepth 2 -name 'libMLIR-C.so*' 2>/dev/null | sort -V | head -n 1 || true)"
           LLVM_SO="$(find "$LLVM_LIBDIR" /usr/lib/x86_64-linux-gnu /usr/lib -maxdepth 2 \( -name "libLLVM-${VER}.so" -o -name 'libLLVM.so' -o -name 'libLLVM-[0-9]*.so' \) 2>/dev/null | sort -V | tail -n 1 || true)"
           echo "LLVM_VER=${VER}" >> "$GITHUB_ENV"
           echo "LLVM_CONFIG=$LLVM_CFG" >> "$GITHUB_ENV"
@@ -86,16 +85,32 @@ jobs:
           echo "LLVM_LIB_DIR=$LLVM_LIBDIR" >> "$GITHUB_ENV"
           echo "LLVM_LIB_NAME=LLVM-${VER}" >> "$GITHUB_ENV"
           mkdir -p "${GITHUB_WORKSPACE}/bin"
-          if [ -n "$MLIR_SO" ]; then
-            echo "RYPESCRIPT_MLIR_LIB=$MLIR_SO" >> "$GITHUB_ENV"
-            ln -sf "$MLIR_SO" "${GITHUB_WORKSPACE}/bin/libMLIR-C.so"
-          fi
           if [ -n "$LLVM_SO" ]; then
             echo "RYPESCRIPT_LLVM_LIB=$LLVM_SO" >> "$GITHUB_ENV"
             ln -sf "$LLVM_SO" "${GITHUB_WORKSPACE}/bin/libLLVM-${VER}.so"
           fi
+          MLIR_SO=""
+          for cand in $(find "$LLVM_LIBDIR" /usr/lib/x86_64-linux-gnu /usr/lib -maxdepth 2 \( -name 'libMLIR-C.so*' -o -name 'libMLIR.so*' \) 2>/dev/null | sort -V); do
+            if nm -D "$cand" 2>/dev/null | grep -q ' mlirContextCreate$'; then
+              MLIR_SO="$cand"
+              break
+            fi
+          done
+          if [ -z "$MLIR_SO" ]; then
+            echo "Hazır libMLIR-C.so/libMLIR.so bulunamadı; ${LLVM_LIBDIR}/libMLIR*.a arşivlerinden bin/libMLIR-C.so üretiliyor..."
+            MLIR_SO="${GITHUB_WORKSPACE}/bin/libMLIR-C.so"
+            "clang++-${VER}" -O2 -shared -fPIC -fuse-ld=lld -o "$MLIR_SO" \
+              -Wl,--whole-archive \
+              -Wl,--start-group "$LLVM_LIBDIR"/libMLIR*.a -Wl,--end-group \
+              -Wl,--no-whole-archive \
+              "-L${LLVM_LIBDIR}" "-lLLVM-${VER}" -lpthread -ldl -lm -Wl,-rpath,"${LLVM_LIBDIR}"
+          else
+            ln -sf "$MLIR_SO" "${GITHUB_WORKSPACE}/bin/libMLIR-C.so"
+          fi
+          echo "RYPESCRIPT_MLIR_LIB=$MLIR_SO" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=${GITHUB_WORKSPACE}/bin:${LLVM_LIBDIR}" >> "$GITHUB_ENV"
-          echo "MLIR_SO=${MLIR_SO:-MISSING} LLVM_SO=${LLVM_SO:-MISSING} LLVM_LIBDIR=${LLVM_LIBDIR}"
+          echo "MLIR_SO=${MLIR_SO} LLVM_SO=${LLVM_SO:-MISSING} LLVM_LIBDIR=${LLVM_LIBDIR}"
+          ls -la "$LLVM_LIBDIR"/libMLIR* 2>/dev/null | head -n 10 || true
 
       - name: Cache Cargo & oxc-parser target
         uses: actions/cache@v4
@@ -209,7 +224,6 @@ jobs:
             zlib1g-dev libzstd-dev libxml2-dev
           LLVM_CFG="$(command -v "llvm-config-${VER}" || command -v llvm-config)"
           LLVM_LIBDIR="$("$LLVM_CFG" --libdir)"
-          MLIR_SO="$(find "$LLVM_LIBDIR" /usr/lib/x86_64-linux-gnu /usr/lib -maxdepth 2 -name 'libMLIR-C.so*' 2>/dev/null | sort -V | head -n 1 || true)"
           LLVM_SO="$(find "$LLVM_LIBDIR" /usr/lib/x86_64-linux-gnu /usr/lib -maxdepth 2 \( -name "libLLVM-${VER}.so" -o -name 'libLLVM.so' -o -name 'libLLVM-[0-9]*.so' \) 2>/dev/null | sort -V | tail -n 1 || true)"
           echo "LLVM_VER=${VER}" >> "$GITHUB_ENV"
           echo "LLVM_CONFIG=$LLVM_CFG" >> "$GITHUB_ENV"
@@ -217,10 +231,6 @@ jobs:
           echo "LLVM_LIB_DIR=$LLVM_LIBDIR" >> "$GITHUB_ENV"
           echo "LLVM_LIB_NAME=LLVM-${VER}" >> "$GITHUB_ENV"
           mkdir -p "${GITHUB_WORKSPACE}/bin"
-          if [ -n "$MLIR_SO" ]; then
-            echo "RYPESCRIPT_MLIR_LIB=$MLIR_SO" >> "$GITHUB_ENV"
-            ln -sf "$MLIR_SO" "${GITHUB_WORKSPACE}/bin/libMLIR-C.so"
-          fi
           if [ -n "$LLVM_SO" ]; then
             echo "RYPESCRIPT_LLVM_LIB=$LLVM_SO" >> "$GITHUB_ENV"
             ln -sf "$LLVM_SO" "${GITHUB_WORKSPACE}/bin/libLLVM-${VER}.so"
@@ -235,7 +245,16 @@ jobs:
 
       - name: Restore execute permission (Linux)
         if: runner.os == 'Linux'
-        run: chmod +x bin/rypec bin/rypec_stage2 bin/rypec_stage3 2>/dev/null || chmod +x bin/rypec
+        run: |
+          chmod +x bin/rypec bin/rypec_stage2 bin/rypec_stage3 2>/dev/null || chmod +x bin/rypec
+          if [ ! -e bin/libMLIR-C.so ]; then
+            for cand in $(find "$LLVM_LIB_DIR" /usr/lib/x86_64-linux-gnu /usr/lib -maxdepth 2 \( -name 'libMLIR-C.so*' -o -name 'libMLIR.so*' \) 2>/dev/null | sort -V); do
+              if nm -D "$cand" 2>/dev/null | grep -q ' mlirContextCreate$'; then
+                ln -sf "$cand" "${GITHUB_WORKSPACE}/bin/libMLIR-C.so"
+                break
+              fi
+            done
+          fi
 
       - name: Verify Stage 1 -> Stage 2 -> Stage 3 fixed point & run Stage 2 tests
         run: |
