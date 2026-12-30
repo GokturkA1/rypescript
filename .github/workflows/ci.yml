@@ -100,10 +100,10 @@ jobs:
             echo "Hazır libMLIR-C.so/libMLIR.so bulunamadı; ${LLVM_LIBDIR}/libMLIR*.a arşivlerinden bin/libMLIR-C.so üretiliyor..."
             MLIR_SO="${GITHUB_WORKSPACE}/bin/libMLIR-C.so"
             "clang++-${VER}" -O2 -shared -fPIC -fuse-ld=lld -o "$MLIR_SO" \
-              -Wl,--whole-archive \
+              -Wl,--whole-archive "$LLVM_LIBDIR"/libMLIRCAPI*.a -Wl,--no-whole-archive \
               -Wl,--start-group "$LLVM_LIBDIR"/libMLIR*.a -Wl,--end-group \
-              -Wl,--no-whole-archive \
               "-L${LLVM_LIBDIR}" "-lLLVM-${VER}" -lpthread -ldl -lm -Wl,-rpath,"${LLVM_LIBDIR}"
+            nm -D "$MLIR_SO" | grep -q ' mlirContextCreate$'
           else
             ln -sf "$MLIR_SO" "${GITHUB_WORKSPACE}/bin/libMLIR-C.so"
           fi
