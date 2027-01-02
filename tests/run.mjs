@@ -179,6 +179,7 @@ const testCases = [
   { name: "Standard Library (std/ io, stringbuilder)", type: "aot", src: "tests/io_stringbuilder_test.ts", id: "io_stringbuilder_test" },
   { name: "Standard Library Phase 1 (std:math, string, fs, path, env, time, collections)", type: "aot", src: "tests/std_modules_test.ts", id: "std_modules_test", expect: ["TÜM STD FAZ 1 TESTLERİ BAŞARIYLA GEÇTİ"] },
   { name: "RypeScript Custom MLIR Dialect (rype.*)", type: "aot", src: "tests/rype_dialect_test.ts", id: "rype_dialect_test", expect: ["TÜM RYPE DIALECT TESTLERİ BAŞARIYLA GEÇTİ"] },
+  { name: "RypeScript Dialect Faz 2 (itable, closure, union-opt)", type: "aot", src: "tests/rype_dialect_faz2_test.ts", id: "rype_dialect_faz2_test", expect: ["TÜM RYPE DIALECT FAZ 2 TESTLERİ BAŞARIYLA GEÇTİ"] },
   { name: "Compiler: Rest Parameters & Spread Syntax (...args)", type: "aot", src: "tests/rest_spread_test.ts", id: "rest_spread_test" },
   {
     name: isWin32 ? "Shared Library (.dll) FFI Export" : "Shared Object (.so) FFI Export",

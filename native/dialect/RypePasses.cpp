@@ -8,6 +8,7 @@
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Builders.h"
 #include "mlir/IR/BuiltinOps.h"
+#include "mlir/IR/Dominance.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassRegistry.h"
@@ -266,6 +267,150 @@ static ::mlir::Value convertI64ToPayload(::mlir::OpBuilder &builder,
   return i64Val;
 }
 
+static ::mlir::Value convertUnionValueDirect(::mlir::OpBuilder &builder,
+                                             ::mlir::Location loc,
+                                             ::mlir::Value val,
+                                             ::mlir::Type targetTy) {
+  ::mlir::Type srcTy = val.getType();
+  if (srcTy == targetTy) return val;
+  if (auto srcInt = ::llvm::dyn_cast<::mlir::IntegerType>(srcTy)) {
+    if (auto dstInt = ::llvm::dyn_cast<::mlir::IntegerType>(targetTy)) {
+      if (dstInt.getWidth() > srcInt.getWidth()) {
+        return ::mlir::arith::ExtUIOp::create(builder, loc, targetTy, val);
+      }
+      return ::mlir::arith::TruncIOp::create(builder, loc, targetTy, val);
+    }
+  }
+  if (::llvm::isa<::mlir::Float32Type>(srcTy) &&
+      ::llvm::isa<::mlir::Float64Type>(targetTy)) {
+    return ::mlir::arith::ExtFOp::create(builder, loc, targetTy, val);
+  }
+  if (::llvm::isa<::mlir::Float64Type>(srcTy) &&
+      ::llvm::isa<::mlir::Float32Type>(targetTy)) {
+    return ::mlir::arith::TruncFOp::create(builder, loc, targetTy, val);
+  }
+  return ::mlir::Value();
+}
+
+static bool tryDevirtualizeMethodCall(::mlir::Operation *callOp,
+                                      ::mlir::Value receiver,
+                                      ::mlir::StringAttr methodAttr,
+                                      ::mlir::SymbolTable &symTable) {
+  if (!methodAttr) return false;
+  ::llvm::StringRef concreteCls = resolveSingleClassFromValue(receiver);
+  if (concreteCls.empty()) return false;
+
+  std::string directName = (concreteCls + "_" + methodAttr.getValue()).str();
+  auto callee = symTable.lookup<::mlir::func::FuncOp>(directName);
+  if (!callee || callee.isDeclaration()) return false;
+  if (callee.getNumArguments() != callOp->getNumOperands()) return false;
+  if (callee.getNumResults() != callOp->getNumResults()) return false;
+
+  auto fnType = callee.getFunctionType();
+  for (unsigned i = 0; i < fnType.getNumInputs(); ++i) {
+    if (fnType.getInput(i) != callOp->getOperand(i).getType()) return false;
+  }
+  for (unsigned i = 0; i < fnType.getNumResults(); ++i) {
+    if (fnType.getResult(i) != callOp->getResult(i).getType()) return false;
+  }
+
+  ::mlir::OpBuilder builder(callOp);
+  auto directCall = ::mlir::func::CallOp::create(
+      builder, callOp->getLoc(), callee, callOp->getOperands());
+  if (callOp->getNumResults() == 1) {
+    callOp->getResult(0).replaceAllUsesWith(directCall.getResult(0));
+  }
+  callOp->erase();
+  return true;
+}
+
+template <typename OpTy>
+static OpTy resolveDominatingSingleDef(::mlir::Value val,
+                                       ::mlir::Operation *useOp,
+                                       ::mlir::DominanceInfo &domInfo,
+                                       ::mlir::LLVM::LoadOp *outLoad = nullptr) {
+  if (auto direct = val.getDefiningOp<OpTy>()) {
+    if (outLoad) *outLoad = nullptr;
+    return direct;
+  }
+  if (auto loadOp = val.getDefiningOp<::mlir::LLVM::LoadOp>()) {
+    auto slot = loadOp.getAddr().getDefiningOp<::mlir::LLVM::AllocaOp>();
+    if (!slot || !isLocalNonEscapingAlloca(slot)) return OpTy();
+    OpTy uniqueDef = OpTy();
+    for (::mlir::Operation *user : slot.getRes().getUsers()) {
+      if (::llvm::isa<::mlir::LLVM::LoadOp>(user)) continue;
+      if (auto storeOp = ::llvm::dyn_cast<::mlir::LLVM::StoreOp>(user)) {
+        if (storeOp.getAddr() != slot.getRes()) return OpTy();
+        auto srcDef = storeOp.getValue().getDefiningOp<OpTy>();
+        if (!srcDef) return OpTy();
+        if (uniqueDef && uniqueDef != srcDef) return OpTy();
+        uniqueDef = srcDef;
+        continue;
+      }
+      return OpTy();
+    }
+    if (uniqueDef && domInfo.dominates(uniqueDef.getOperation(), useOp)) {
+      if (outLoad) *outLoad = loadOp;
+      return uniqueDef;
+    }
+  }
+  return OpTy();
+}
+
+static bool cleanupDeadProducerOp(::mlir::Operation *op) {
+  if (!op || !op->use_empty()) return false;
+  ::llvm::SmallVector<::mlir::Operation *, 4> operandsToCheck;
+  for (::mlir::Value operand : op->getOperands()) {
+    if (auto *def = operand.getDefiningOp()) {
+      operandsToCheck.push_back(def);
+    }
+  }
+  op->erase();
+  for (::mlir::Operation *def : operandsToCheck) {
+    if (def->use_empty() &&
+        ::llvm::isa<::mlir::UnrealizedConversionCastOp,
+                    ::mlir::func::ConstantOp, ::mlir::LLVM::ZeroOp>(def)) {
+      cleanupDeadProducerOp(def);
+    }
+  }
+  return true;
+}
+
+static bool tryCleanupDeadAllocaStores(::mlir::Operation *producerOp) {
+  if (!producerOp) return false;
+  if (producerOp->use_empty()) {
+    return cleanupDeadProducerOp(producerOp);
+  }
+  // Yalnızca yerel, kaçmayan ve hiçbir load'u kalmamış alloca store'ları varsa temizle
+  ::llvm::SmallVector<::mlir::LLVM::StoreOp, 4> deadStores;
+  for (::mlir::Operation *user : producerOp->getUsers()) {
+    auto st = ::llvm::dyn_cast<::mlir::LLVM::StoreOp>(user);
+    if (!st || st.getValue() != producerOp->getResult(0)) return false;
+    auto slot = st.getAddr().getDefiningOp<::mlir::LLVM::AllocaOp>();
+    if (!slot || !isLocalNonEscapingAlloca(slot)) return false;
+    for (::mlir::Operation *slotUser : slot.getRes().getUsers()) {
+      if (auto ld = ::llvm::dyn_cast<::mlir::LLVM::LoadOp>(slotUser)) {
+        if (!ld->use_empty()) return false;
+      } else if (slotUser != st.getOperation()) {
+        return false;
+      }
+    }
+    deadStores.push_back(st);
+  }
+  for (auto st : deadStores) {
+    auto slot = st.getAddr().getDefiningOp<::mlir::LLVM::AllocaOp>();
+    ::llvm::SmallVector<::mlir::Operation *, 4> deadLoads;
+    for (::mlir::Operation *slotUser : slot.getRes().getUsers()) {
+      if (auto ld = ::llvm::dyn_cast<::mlir::LLVM::LoadOp>(slotUser)) {
+        deadLoads.push_back(ld);
+      }
+    }
+    for (auto *ld : deadLoads) ld->erase();
+    st->erase();
+  }
+  return producerOp->use_empty() && cleanupDeadProducerOp(producerOp);
+}
+
 // === PASS 1: rype-devirtualize ===
 
 struct RypeDevirtualizePass
@@ -275,7 +420,7 @@ struct RypeDevirtualizePass
 
   ::llvm::StringRef getArgument() const final { return "rype-devirtualize"; }
   ::llvm::StringRef getDescription() const final {
-    return "Devirtualize rype.vcall ops whose receiver resolves to a unique concrete class";
+    return "Devirtualize rype.vcall and rype.itable_call ops whose receiver resolves to a unique concrete class";
   }
 
   void runOnOperation() override {
@@ -283,53 +428,185 @@ struct RypeDevirtualizePass
     ::mlir::SymbolTable symTable(module);
 
     ::llvm::SmallVector<VCallOp, 32> vcalls;
-    module.walk([&](VCallOp op) { vcalls.push_back(op); });
+    ::llvm::SmallVector<ITableCallOp, 32> itableCalls;
+    module.walk([&](::mlir::Operation *op) {
+      if (auto v = ::llvm::dyn_cast<VCallOp>(op)) vcalls.push_back(v);
+      else if (auto ic = ::llvm::dyn_cast<ITableCallOp>(op)) itableCalls.push_back(ic);
+    });
 
     for (VCallOp vcall : vcalls) {
-      ::llvm::StringRef concreteCls =
-          resolveSingleClassFromValue(vcall.getReceiver());
-      if (concreteCls.empty()) continue;
-
-      auto methodAttr = vcall.getMethodNameAttr();
-      if (!methodAttr) continue;
-      std::string directName =
-          (concreteCls + "_" + methodAttr.getValue()).str();
-
-      auto callee = symTable.lookup<::mlir::func::FuncOp>(directName);
-      if (!callee || callee.isDeclaration()) continue;
-      if (callee.getNumArguments() != vcall->getNumOperands()) continue;
-      if (callee.getNumResults() != vcall->getNumResults()) continue;
-
-      bool typesMatch = true;
-      auto fnType = callee.getFunctionType();
-      for (unsigned i = 0; i < fnType.getNumInputs(); ++i) {
-        if (fnType.getInput(i) != vcall->getOperand(i).getType()) {
-          typesMatch = false;
-          break;
-        }
-      }
-      if (typesMatch) {
-        for (unsigned i = 0; i < fnType.getNumResults(); ++i) {
-          if (fnType.getResult(i) != vcall->getResult(i).getType()) {
-            typesMatch = false;
-            break;
-          }
-        }
-      }
-      if (!typesMatch) continue;
-
-      ::mlir::OpBuilder builder(vcall);
-      auto callOp = ::mlir::func::CallOp::create(
-          builder, vcall.getLoc(), callee, vcall->getOperands());
-      if (vcall->getNumResults() == 1) {
-        vcall->getResult(0).replaceAllUsesWith(callOp.getResult(0));
-      }
-      vcall->erase();
+      tryDevirtualizeMethodCall(
+          vcall.getOperation(), vcall.getReceiver(), vcall.getMethodNameAttr(), symTable);
+    }
+    for (ITableCallOp icall : itableCalls) {
+      tryDevirtualizeMethodCall(
+          icall.getOperation(), icall.getReceiver(), icall.getMethodNameAttr(), symTable);
     }
   }
 };
 
-// === PASS 2: rype-escape-analysis ===
+// === PASS 2: rype-closure-opt ===
+
+struct RypeClosureOptPass
+    : public ::mlir::PassWrapper<RypeClosureOptPass,
+                                 ::mlir::OperationPass<::mlir::ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(RypeClosureOptPass)
+
+  ::llvm::StringRef getArgument() const final { return "rype-closure-opt"; }
+  ::llvm::StringRef getDescription() const final {
+    return "Devirtualize rype.closure_call from known rype.closure_make and mark dead capture envs for escape analysis";
+  }
+
+  void runOnOperation() override {
+    ::mlir::ModuleOp module = getOperation();
+    ::mlir::SymbolTable symTable(module);
+    ::mlir::DominanceInfo domInfo(module);
+
+    ::llvm::SmallVector<ClosureCallOp, 32> calls;
+    module.walk([&](ClosureCallOp op) { calls.push_back(op); });
+
+    ::llvm::SmallVector<ClosureMakeOp, 32> touchedMakes;
+    for (ClosureCallOp ccall : calls) {
+      ::mlir::LLVM::LoadOp loadOp = nullptr;
+      ClosureMakeOp makeOp = resolveDominatingSingleDef<ClosureMakeOp>(
+          ccall.getClosure(), ccall.getOperation(), domInfo, &loadOp);
+      if (!makeOp) continue;
+
+      auto fnSymAttr = makeOp.getFnSymAttr();
+      if (!fnSymAttr || fnSymAttr.getValue().empty()) continue;
+      auto callee = symTable.lookup<::mlir::func::FuncOp>(fnSymAttr.getValue());
+      if (!callee || callee.isDeclaration()) continue;
+
+      unsigned userArgCount = ccall->getNumOperands() - 1;
+      auto fnType = callee.getFunctionType();
+      if (fnType.getNumResults() != ccall->getNumResults()) continue;
+
+      bool passEnv = false;
+      if (fnType.getNumInputs() == userArgCount + 1 &&
+          ::llvm::isa<::mlir::LLVM::LLVMPointerType>(fnType.getInput(0))) {
+        bool match = true;
+        for (unsigned i = 0; i < userArgCount; ++i) {
+          if (fnType.getInput(i + 1) != ccall->getOperand(i + 1).getType()) {
+            match = false;
+            break;
+          }
+        }
+        if (match) passEnv = true;
+        else continue;
+      } else if (fnType.getNumInputs() == userArgCount) {
+        bool match = true;
+        for (unsigned i = 0; i < userArgCount; ++i) {
+          if (fnType.getInput(i) != ccall->getOperand(i + 1).getType()) {
+            match = false;
+            break;
+          }
+        }
+        if (!match) continue;
+      } else {
+        continue;
+      }
+
+      bool resMatch = true;
+      for (unsigned i = 0; i < fnType.getNumResults(); ++i) {
+        if (fnType.getResult(i) != ccall->getResult(i).getType()) {
+          resMatch = false;
+          break;
+        }
+      }
+      if (!resMatch) continue;
+
+      ::llvm::SmallVector<::mlir::Value, 8> directArgs;
+      if (passEnv) directArgs.push_back(makeOp.getEnvPtr());
+      for (unsigned i = 1; i < ccall->getNumOperands(); ++i) {
+        directArgs.push_back(ccall->getOperand(i));
+      }
+
+      ::mlir::OpBuilder builder(ccall);
+      auto directCall = ::mlir::func::CallOp::create(
+          builder, ccall.getLoc(), callee, directArgs);
+      if (ccall->getNumResults() == 1) {
+        ccall->getResult(0).replaceAllUsesWith(directCall.getResult(0));
+      }
+      ccall->erase();
+      if (loadOp && loadOp->use_empty()) {
+        loadOp->erase();
+      }
+      touchedMakes.push_back(makeOp);
+    }
+
+    // Ölü closure_make düğümlerini temizle ve capture-env malloc'larını escape analysis için işaretle
+    ::llvm::DenseSet<::mlir::Operation *> seenMakes;
+    for (ClosureMakeOp makeOp : touchedMakes) {
+      if (!seenMakes.insert(makeOp.getOperation()).second) continue;
+      ::mlir::Value envVal = makeOp.getEnvPtr();
+      if (tryCleanupDeadAllocaStores(makeOp.getOperation())) {
+        if (auto envCall = envVal.getDefiningOp<::mlir::LLVM::CallOp>()) {
+          if (envCall.getCallee() && *envCall.getCallee() == "malloc") {
+            envCall->setAttr(
+                "rype_env_alloc",
+                ::mlir::BoolAttr::get(module.getContext(), true));
+          }
+        }
+      }
+    }
+  }
+};
+
+// === PASS 3: rype-union-opt ===
+
+struct RypeUnionOptPass
+    : public ::mlir::PassWrapper<RypeUnionOptPass,
+                                 ::mlir::OperationPass<::mlir::ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(RypeUnionOptPass)
+
+  ::llvm::StringRef getArgument() const final { return "rype-union-opt"; }
+  ::llvm::StringRef getDescription() const final {
+    return "Fold matching rype.union_unbox(rype.union_box(tag, val), tag) pairs directly to val";
+  }
+
+  void runOnOperation() override {
+    ::mlir::ModuleOp module = getOperation();
+    ::mlir::DominanceInfo domInfo(module);
+
+    ::llvm::SmallVector<UnionUnboxOp, 32> unboxes;
+    module.walk([&](UnionUnboxOp op) { unboxes.push_back(op); });
+
+    ::llvm::SmallVector<UnionBoxOp, 32> touchedBoxes;
+    for (UnionUnboxOp unbox : unboxes) {
+      ::mlir::LLVM::LoadOp loadOp = nullptr;
+      UnionBoxOp box = resolveDominatingSingleDef<UnionBoxOp>(
+          unbox.getUnionValue(), unbox.getOperation(), domInfo, &loadOp);
+      if (!box) continue;
+
+      auto boxTag = box.getTagAttr();
+      auto expTag = unbox.getExpectedTagAttr();
+      if (!boxTag || !expTag || boxTag.getInt() != expTag.getInt()) {
+        // Farklı tag: asla yanlış katlama yapma!
+        continue;
+      }
+
+      ::mlir::OpBuilder builder(unbox);
+      ::mlir::Value folded = convertUnionValueDirect(
+          builder, unbox.getLoc(), box.getValue(), unbox->getResult(0).getType());
+      if (!folded) continue;
+
+      unbox->getResult(0).replaceAllUsesWith(folded);
+      unbox->erase();
+      if (loadOp && loadOp->use_empty()) {
+        loadOp->erase();
+      }
+      touchedBoxes.push_back(box);
+    }
+
+    ::llvm::DenseSet<::mlir::Operation *> seenBoxes;
+    for (UnionBoxOp box : touchedBoxes) {
+      if (!seenBoxes.insert(box.getOperation()).second) continue;
+      tryCleanupDeadAllocaStores(box.getOperation());
+    }
+  }
+};
+
+// === PASS 4: rype-escape-analysis ===
 
 struct RypeEscapeAnalysisPass
     : public ::mlir::PassWrapper<RypeEscapeAnalysisPass,
@@ -338,7 +615,7 @@ struct RypeEscapeAnalysisPass
 
   ::llvm::StringRef getArgument() const final { return "rype-escape-analysis"; }
   ::llvm::StringRef getDescription() const final {
-    return "Mark non-escaping, non-loop rype.new allocations for stack alloca lowering";
+    return "Mark non-escaping, non-loop rype.new and dead-closure capture-env allocations for stack alloca";
   }
 
   void runOnOperation() override {
@@ -346,7 +623,15 @@ struct RypeEscapeAnalysisPass
     ::mlir::SymbolTable symTable(module);
 
     ::llvm::SmallVector<NewOp, 32> news;
-    module.walk([&](NewOp op) { news.push_back(op); });
+    ::llvm::SmallVector<::mlir::LLVM::CallOp, 16> envMallocs;
+    module.walk([&](::mlir::Operation *op) {
+      if (auto n = ::llvm::dyn_cast<NewOp>(op)) {
+        news.push_back(n);
+      } else if (auto c = ::llvm::dyn_cast<::mlir::LLVM::CallOp>(op)) {
+        auto attr = c->getAttrOfType<::mlir::BoolAttr>("rype_env_alloc");
+        if (attr && attr.getValue()) envMallocs.push_back(c);
+      }
+    });
 
     for (NewOp newOp : news) {
       auto byteSizeAttr = newOp.getByteSizeAttr();
@@ -361,10 +646,42 @@ struct RypeEscapeAnalysisPass
         newOp.setStackAlloc(true);
       }
     }
+
+    auto *ctx = module.getContext();
+    auto ptrTy = ::mlir::LLVM::LLVMPointerType::get(ctx);
+    auto i8Ty = ::mlir::IntegerType::get(ctx, 8);
+    auto i64Ty = ::mlir::IntegerType::get(ctx, 64);
+
+    for (::mlir::LLVM::CallOp envCall : envMallocs) {
+      if (envCall.getNumOperands() != 1) continue;
+      if (isInsideLoop(envCall.getOperation())) continue;
+      auto szConstOp =
+          envCall.getOperand(0).getDefiningOp<::mlir::LLVM::ConstantOp>();
+      if (!szConstOp) continue;
+      auto szAttr = ::llvm::dyn_cast<::mlir::IntegerAttr>(szConstOp.getValue());
+      if (!szAttr || szAttr.getInt() <= 0 || szAttr.getInt() > 4096) continue;
+
+      ::llvm::DenseSet<::mlir::Operation *> activeFns;
+      auto parentFn = envCall->getParentOfType<::mlir::func::FuncOp>();
+      if (!parentFn) continue;
+      activeFns.insert(parentFn.getOperation());
+
+      if (doesValueEscape(envCall.getResult(), symTable, activeFns, 0)) continue;
+
+      ::mlir::Block *entryBlock = &parentFn.getBody().front();
+      ::mlir::OpBuilder entryBuilder(entryBlock, entryBlock->begin());
+      ::mlir::Value szVal = ::mlir::LLVM::ConstantOp::create(
+          entryBuilder, envCall.getLoc(), i64Ty,
+          entryBuilder.getI64IntegerAttr(szAttr.getInt()));
+      ::mlir::Value allocaPtr = ::mlir::LLVM::AllocaOp::create(
+          entryBuilder, envCall.getLoc(), ptrTy, i8Ty, szVal, /*alignment=*/16);
+      envCall.getResult().replaceAllUsesWith(allocaPtr);
+      envCall->erase();
+    }
   }
 };
 
-// === PASS 3: convert-rype-to-llvm ===
+// === PASS 5: convert-rype-to-llvm ===
 
 struct ConvertRypeToLLVMPass
     : public ::mlir::PassWrapper<ConvertRypeToLLVMPass,
@@ -381,12 +698,18 @@ struct ConvertRypeToLLVMPass
 
     ::llvm::SmallVector<NewOp, 32> newOps;
     ::llvm::SmallVector<VCallOp, 32> vcallOps;
+    ::llvm::SmallVector<ITableCallOp, 32> itableCallOps;
+    ::llvm::SmallVector<ClosureMakeOp, 32> closureMakeOps;
+    ::llvm::SmallVector<ClosureCallOp, 32> closureCallOps;
     ::llvm::SmallVector<UnionBoxOp, 32> boxOps;
     ::llvm::SmallVector<UnionUnboxOp, 32> unboxOps;
 
     module.walk([&](::mlir::Operation *op) {
       if (auto n = ::llvm::dyn_cast<NewOp>(op)) newOps.push_back(n);
       else if (auto v = ::llvm::dyn_cast<VCallOp>(op)) vcallOps.push_back(v);
+      else if (auto ic = ::llvm::dyn_cast<ITableCallOp>(op)) itableCallOps.push_back(ic);
+      else if (auto cm = ::llvm::dyn_cast<ClosureMakeOp>(op)) closureMakeOps.push_back(cm);
+      else if (auto cc = ::llvm::dyn_cast<ClosureCallOp>(op)) closureCallOps.push_back(cc);
       else if (auto b = ::llvm::dyn_cast<UnionBoxOp>(op)) boxOps.push_back(b);
       else if (auto u = ::llvm::dyn_cast<UnionUnboxOp>(op)) unboxOps.push_back(u);
     });
@@ -444,7 +767,7 @@ struct ConvertRypeToLLVMPass
       newOp->erase();
     }
 
-    // 2. rype.vcall -> func.call @<router_name>
+    // 2. rype.vcall & rype.itable_call -> func.call @<router_name>
     for (VCallOp vcall : vcallOps) {
       ::mlir::Location loc = vcall.getLoc();
       ::mlir::OpBuilder builder(vcall);
@@ -456,6 +779,64 @@ struct ConvertRypeToLLVMPass
         vcall->getResult(0).replaceAllUsesWith(callOp.getResult(0));
       }
       vcall->erase();
+    }
+
+    for (ITableCallOp icall : itableCallOps) {
+      ::mlir::Location loc = icall.getLoc();
+      ::mlir::OpBuilder builder(icall);
+      auto routerName = icall.getRouterNameAttr();
+      auto callOp = ::mlir::func::CallOp::create(
+          builder, loc, routerName, icall->getResultTypes(),
+          icall->getOperands());
+      if (icall->getNumResults() == 1) {
+        icall->getResult(0).replaceAllUsesWith(callOp.getResult(0));
+      }
+      icall->erase();
+    }
+
+    // 2b. rype.closure_make -> llvm.mlir.undef + insertvalue[0,1]
+    auto closureStructTy =
+        ::mlir::LLVM::LLVMStructType::getLiteral(ctx, {ptrTy, ptrTy});
+    for (ClosureMakeOp cm : closureMakeOps) {
+      ::mlir::Location loc = cm.getLoc();
+      ::mlir::OpBuilder builder(cm);
+      ::mlir::Value agg =
+          ::mlir::LLVM::UndefOp::create(builder, loc, closureStructTy);
+      agg = ::mlir::LLVM::InsertValueOp::create(
+          builder, loc, agg, cm.getFnPtr(), ::llvm::ArrayRef<int64_t>{0});
+      agg = ::mlir::LLVM::InsertValueOp::create(
+          builder, loc, agg, cm.getEnvPtr(), ::llvm::ArrayRef<int64_t>{1});
+      cm->getResult(0).replaceAllUsesWith(agg);
+      cm->erase();
+    }
+
+    // 2c. rype.closure_call -> extractvalue[0,1] + unrealized_conversion_cast + func.call_indirect
+    for (ClosureCallOp cc : closureCallOps) {
+      ::mlir::Location loc = cc.getLoc();
+      ::mlir::OpBuilder builder(cc);
+      ::mlir::Value closure = cc.getClosure();
+      ::mlir::Value fnPtr = ::mlir::LLVM::ExtractValueOp::create(
+          builder, loc, closure, ::llvm::ArrayRef<int64_t>{0});
+      ::mlir::Value envPtr = ::mlir::LLVM::ExtractValueOp::create(
+          builder, loc, closure, ::llvm::ArrayRef<int64_t>{1});
+
+      ::llvm::SmallVector<::mlir::Value, 8> indArgs;
+      ::llvm::SmallVector<::mlir::Type, 8> indArgTypes;
+      indArgs.push_back(envPtr);
+      indArgTypes.push_back(ptrTy);
+      for (unsigned i = 1; i < cc->getNumOperands(); ++i) {
+        indArgs.push_back(cc->getOperand(i));
+        indArgTypes.push_back(cc->getOperand(i).getType());
+      }
+      auto fnType = builder.getFunctionType(indArgTypes, cc->getResultTypes());
+      auto castOp = ::mlir::UnrealizedConversionCastOp::create(
+          builder, loc, fnType, fnPtr);
+      auto indCall = ::mlir::func::CallIndirectOp::create(
+          builder, loc, castOp.getResult(0), indArgs);
+      if (cc->getNumResults() == 1) {
+        cc->getResult(0).replaceAllUsesWith(indCall.getResult(0));
+      }
+      cc->erase();
     }
 
     // 3. rype.union_box -> !llvm.struct<(i32, i64)> veya heap 16B !llvm.ptr
@@ -533,6 +914,12 @@ void registerRypePasses() {
   registered = true;
   ::mlir::registerPass([]() -> std::unique_ptr<::mlir::Pass> {
     return std::make_unique<RypeDevirtualizePass>();
+  });
+  ::mlir::registerPass([]() -> std::unique_ptr<::mlir::Pass> {
+    return std::make_unique<RypeClosureOptPass>();
+  });
+  ::mlir::registerPass([]() -> std::unique_ptr<::mlir::Pass> {
+    return std::make_unique<RypeUnionOptPass>();
   });
   ::mlir::registerPass([]() -> std::unique_ptr<::mlir::Pass> {
     return std::make_unique<RypeEscapeAnalysisPass>();

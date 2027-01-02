@@ -739,36 +739,27 @@ export class CallLowerer {
 
     if (isIndirectClosure && closureVal !== null) {
       let cSrc = closureVal.ssa.length > 0 ? closureVal.ssa : closureVal.ptr;
-      let fnPtr = this.builder.nextSSA();
-      this.builder.emit(fnPtr + " = llvm.extractvalue " + cSrc + "[0] : !llvm.struct<(!llvm.ptr, !llvm.ptr)>");
-      let envPtr = this.builder.nextSSA();
-      this.builder.emit(envPtr + " = llvm.extractvalue " + cSrc + "[1] : !llvm.struct<(!llvm.ptr, !llvm.ptr)>");
-
-      let indArgStr: string = envPtr;
-      let indTypeStr: string = "!llvm.ptr";
+      let cArgStr: string = cSrc;
+      let cTypeStr: string = "!llvm.struct<(!llvm.ptr, !llvm.ptr)>";
       let aNode = expr.firstChild;
       while (aNode !== null) {
         let aVal = this.ctx.lowerExpression(aNode);
         if (aVal.type === "i32" || aVal.type === "i64" || aVal.type === "f32") {
           aVal = this.builder.coerceType(aVal, "f64");
         }
-        indArgStr = indArgStr + ", " + aVal.ssa;
-        indTypeStr = indTypeStr + ", " + aVal.type;
+        cArgStr = cArgStr + ", " + aVal.ssa;
+        cTypeStr = cTypeStr + ", " + aVal.type;
         aNode = aNode.next;
       }
 
       let retT: string = this.ctx.currentFunctionRetType;
       if (retT.length === 0 || retT === "none" || retT === "i32") retT = "f64";
-      let retSig: string = retT === "none" ? "()" : retT;
-      let callableType = "(" + indTypeStr + ") -> " + retSig;
-      let callableSSA = this.builder.nextSSA();
-      this.builder.emit(callableSSA + " = builtin.unrealized_conversion_cast " + fnPtr + " : !llvm.ptr to " + callableType);
       if (retT === "none") {
-        this.builder.emit("func.call_indirect " + callableSSA + "(" + indArgStr + ") : " + callableType);
+        this.builder.emit('"rype.closure_call"(' + cArgStr + ') : (' + cTypeStr + ') -> ()');
         return new SSAValue("", "none");
       }
       let callRes = this.builder.nextSSA();
-      this.builder.emit(callRes + " = func.call_indirect " + callableSSA + "(" + indArgStr + ") : " + callableType);
+      this.builder.emit(callRes + ' = "rype.closure_call"(' + cArgStr + ') : (' + cTypeStr + ') -> ' + retT);
       return new SSAValue(callRes, retT);
     }
 
@@ -939,15 +930,20 @@ export class CallLowerer {
     }
 
     if (vcallIdx > 0) {
-      let vCls: string = this.builder.escapeMlirLocPath(funcName.slice(0, vcallIdx));
+      let rawBaseName: string = funcName.slice(0, vcallIdx);
+      let vCls: string = this.builder.escapeMlirLocPath(rawBaseName);
       let vMethod: string = this.builder.escapeMlirLocPath(funcName.slice(vcallIdx + 7, funcName.length));
       let vRouter: string = this.builder.escapeMlirLocPath(funcName);
+      let vBaseObj = this.ctx.classRegistry.get(rawBaseName);
+      let isIfaceCall: boolean = vBaseObj !== null && vBaseObj.isInterface;
+      let opName: string = isIfaceCall ? "rype.itable_call" : "rype.vcall";
+      let targetAttrKey: string = isIfaceCall ? "iface_name" : "class_name";
       if (retType === "none") {
-        this.builder.emit('"rype.vcall"(' + argStr + ') {class_name = "' + vCls + '", method_name = "' + vMethod + '", router_name = "' + vRouter + '"} : (' + typeStr + ') -> ()');
+        this.builder.emit('"' + opName + '"(' + argStr + ') {' + targetAttrKey + ' = "' + vCls + '", method_name = "' + vMethod + '", router_name = "' + vRouter + '"} : (' + typeStr + ') -> ()');
         return new SSAValue("", "none");
       }
       let vssa: string = this.builder.nextSSA();
-      this.builder.emit(vssa + ' = "rype.vcall"(' + argStr + ') {class_name = "' + vCls + '", method_name = "' + vMethod + '", router_name = "' + vRouter + '"} : (' + typeStr + ') -> ' + retType);
+      this.builder.emit(vssa + ' = "' + opName + '"(' + argStr + ') {' + targetAttrKey + ' = "' + vCls + '", method_name = "' + vMethod + '", router_name = "' + vRouter + '"} : (' + typeStr + ') -> ' + retType);
       let vres = new SSAValue(vssa, retType);
       if (sig !== null) {
         if (sig.structRetName.length > 0) vres.structName = sig.structRetName;

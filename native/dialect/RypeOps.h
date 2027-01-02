@@ -61,6 +61,69 @@ public:
   ::mlir::LogicalResult verify();
 };
 
+// %r = "rype.itable_call"(%obj, %a0, ...) {iface_name = "Speaker", method_name = "speak", router_name = "Speaker_vcall_speak"} : (!llvm.ptr, ...) -> T
+class ITableCallOp : public ::mlir::Op<
+                         ITableCallOp,
+                         ::mlir::OpTrait::ZeroRegions,
+                         ::mlir::OpTrait::VariadicResults,
+                         ::mlir::OpTrait::ZeroSuccessors,
+                         ::mlir::OpTrait::VariadicOperands> {
+public:
+  using Op::Op;
+  static constexpr ::llvm::StringLiteral getOperationName() { return "rype.itable_call"; }
+  static ::llvm::ArrayRef<::llvm::StringRef> getAttributeNames() {
+    static const ::llvm::StringRef names[] = {
+        "iface_name", "method_name", "router_name"};
+    return names;
+  }
+
+  ::mlir::Value getReceiver() { return getOperation()->getOperand(0); }
+  ::mlir::StringAttr getIfaceNameAttr();
+  ::mlir::StringAttr getMethodNameAttr();
+  ::mlir::StringAttr getRouterNameAttr();
+
+  ::mlir::LogicalResult verify();
+};
+
+// %c = "rype.closure_make"(%fn_ptr, %env_ptr) {fn_sym = "__lambda_0"} : (!llvm.ptr, !llvm.ptr) -> !llvm.struct<(!llvm.ptr, !llvm.ptr)>
+class ClosureMakeOp : public ::mlir::Op<
+                          ClosureMakeOp,
+                          ::mlir::OpTrait::ZeroRegions,
+                          ::mlir::OpTrait::OneResult,
+                          ::mlir::OpTrait::ZeroSuccessors,
+                          ::mlir::OpTrait::NOperands<2>::Impl> {
+public:
+  using Op::Op;
+  static constexpr ::llvm::StringLiteral getOperationName() { return "rype.closure_make"; }
+  static ::llvm::ArrayRef<::llvm::StringRef> getAttributeNames() {
+    static const ::llvm::StringRef names[] = {"fn_sym"};
+    return names;
+  }
+
+  ::mlir::Value getFnPtr() { return getOperation()->getOperand(0); }
+  ::mlir::Value getEnvPtr() { return getOperation()->getOperand(1); }
+  ::mlir::StringAttr getFnSymAttr();
+
+  ::mlir::LogicalResult verify();
+};
+
+// %r = "rype.closure_call"(%closure, %a0, ...) : (!llvm.struct<(!llvm.ptr, !llvm.ptr)>, ...) -> T
+class ClosureCallOp : public ::mlir::Op<
+                          ClosureCallOp,
+                          ::mlir::OpTrait::ZeroRegions,
+                          ::mlir::OpTrait::VariadicResults,
+                          ::mlir::OpTrait::ZeroSuccessors,
+                          ::mlir::OpTrait::VariadicOperands> {
+public:
+  using Op::Op;
+  static constexpr ::llvm::StringLiteral getOperationName() { return "rype.closure_call"; }
+  static ::llvm::ArrayRef<::llvm::StringRef> getAttributeNames() { return {}; }
+
+  ::mlir::Value getClosure() { return getOperation()->getOperand(0); }
+
+  ::mlir::LogicalResult verify();
+};
+
 // %u = "rype.union_box"(%val) {tag = 1 : i32} : (T) -> !llvm.ptr | !llvm.struct<(i32, i64)>
 class UnionBoxOp : public ::mlir::Op<
                        UnionBoxOp,
@@ -107,6 +170,9 @@ public:
 
 MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::NewOp)
 MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::VCallOp)
+MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::ITableCallOp)
+MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::ClosureMakeOp)
+MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::ClosureCallOp)
 MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::UnionBoxOp)
 MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::UnionUnboxOp)
 

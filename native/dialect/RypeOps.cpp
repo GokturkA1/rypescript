@@ -4,6 +4,9 @@
 
 MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::NewOp)
 MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::VCallOp)
+MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::ITableCallOp)
+MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::ClosureMakeOp)
+MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::ClosureCallOp)
 MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::UnionBoxOp)
 MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::UnionUnboxOp)
 
@@ -21,6 +24,15 @@ static bool isTaggedUnionStructType(::mlir::Type t) {
 
 static bool isUnionContainerType(::mlir::Type t) {
   return ::llvm::isa<::mlir::LLVM::LLVMPointerType>(t) || isTaggedUnionStructType(t);
+}
+
+static bool isFatPointerClosureType(::mlir::Type t) {
+  auto st = ::llvm::dyn_cast<::mlir::LLVM::LLVMStructType>(t);
+  if (!st || st.isOpaque() || st.isIdentified()) return false;
+  auto body = st.getBody();
+  if (body.size() != 2) return false;
+  return ::llvm::isa<::mlir::LLVM::LLVMPointerType>(body[0]) &&
+         ::llvm::isa<::mlir::LLVM::LLVMPointerType>(body[1]);
 }
 
 static bool isSupportedUnionPayloadType(::mlir::Type t) {
@@ -117,6 +129,77 @@ void NewOp::setStackAlloc(bool value) {
   }
   if (!routerName || routerName.getValue().empty()) {
     return emitOpError("requires non-empty string 'router_name' attribute");
+  }
+  return ::mlir::success();
+}
+
+// === ITableCallOp ===
+
+::mlir::StringAttr ITableCallOp::getIfaceNameAttr() {
+  return getOperation()->getAttrOfType<::mlir::StringAttr>("iface_name");
+}
+
+::mlir::StringAttr ITableCallOp::getMethodNameAttr() {
+  return getOperation()->getAttrOfType<::mlir::StringAttr>("method_name");
+}
+
+::mlir::StringAttr ITableCallOp::getRouterNameAttr() {
+  return getOperation()->getAttrOfType<::mlir::StringAttr>("router_name");
+}
+
+::mlir::LogicalResult ITableCallOp::verify() {
+  if (getOperation()->getNumOperands() < 1) {
+    return emitOpError("requires at least 1 operand (object pointer)");
+  }
+  if (!::llvm::isa<::mlir::LLVM::LLVMPointerType>(getOperation()->getOperand(0).getType())) {
+    return emitOpError("first operand (object) must be !llvm.ptr");
+  }
+  if (getOperation()->getNumResults() > 1) {
+    return emitOpError("supports at most 1 result");
+  }
+  auto ifaceName = getIfaceNameAttr();
+  auto methodName = getMethodNameAttr();
+  auto routerName = getRouterNameAttr();
+  if (!ifaceName || ifaceName.getValue().empty()) {
+    return emitOpError("requires non-empty string 'iface_name' attribute");
+  }
+  if (!methodName || methodName.getValue().empty()) {
+    return emitOpError("requires non-empty string 'method_name' attribute");
+  }
+  if (!routerName || routerName.getValue().empty()) {
+    return emitOpError("requires non-empty string 'router_name' attribute");
+  }
+  return ::mlir::success();
+}
+
+// === ClosureMakeOp ===
+
+::mlir::StringAttr ClosureMakeOp::getFnSymAttr() {
+  return getOperation()->getAttrOfType<::mlir::StringAttr>("fn_sym");
+}
+
+::mlir::LogicalResult ClosureMakeOp::verify() {
+  if (!::llvm::isa<::mlir::LLVM::LLVMPointerType>(getOperation()->getOperand(0).getType()) ||
+      !::llvm::isa<::mlir::LLVM::LLVMPointerType>(getOperation()->getOperand(1).getType())) {
+    return emitOpError("operands (fn_ptr, env_ptr) must both be !llvm.ptr");
+  }
+  if (!isFatPointerClosureType(getOperation()->getResult(0).getType())) {
+    return emitOpError("result type must be !llvm.struct<(!llvm.ptr, !llvm.ptr)>");
+  }
+  return ::mlir::success();
+}
+
+// === ClosureCallOp ===
+
+::mlir::LogicalResult ClosureCallOp::verify() {
+  if (getOperation()->getNumOperands() < 1) {
+    return emitOpError("requires at least 1 operand (closure fat pointer)");
+  }
+  if (!isFatPointerClosureType(getOperation()->getOperand(0).getType())) {
+    return emitOpError("first operand (closure) must be !llvm.struct<(!llvm.ptr, !llvm.ptr)>");
+  }
+  if (getOperation()->getNumResults() > 1) {
+    return emitOpError("supports at most 1 result");
   }
   return ::mlir::success();
 }

@@ -232,13 +232,10 @@ export class ExpressionLowerer {
         this.builder.emit(fnPtr + " = builtin.unrealized_conversion_cast " + fnConst + " : " + thunkType + " to !llvm.ptr");
         let nullEnv = this.builder.nextSSA();
         this.builder.emit(nullEnv + " = llvm.mlir.zero : !llvm.ptr");
-        let u0 = this.builder.nextSSA();
-        this.builder.emit(u0 + " = llvm.mlir.undef : !llvm.struct<(!llvm.ptr, !llvm.ptr)>");
-        let u1 = this.builder.nextSSA();
-        this.builder.emit(u1 + " = llvm.insertvalue " + fnPtr + ", " + u0 + "[0] : !llvm.struct<(!llvm.ptr, !llvm.ptr)>");
-        let u2 = this.builder.nextSSA();
-        this.builder.emit(u2 + " = llvm.insertvalue " + nullEnv + ", " + u1 + "[1] : !llvm.struct<(!llvm.ptr, !llvm.ptr)>");
-        return new SSAValue(u2, "!llvm.struct<(!llvm.ptr, !llvm.ptr)>");
+        let cmSSA = this.builder.nextSSA();
+        let escThunkSym = this.builder.escapeMlirLocPath(thunk.fnName);
+        this.builder.emit(cmSSA + ' = "rype.closure_make"(' + fnPtr + ", " + nullEnv + ') {fn_sym = "' + escThunkSym + '"} : (!llvm.ptr, !llvm.ptr) -> !llvm.struct<(!llvm.ptr, !llvm.ptr)>');
+        return new SSAValue(cmSSA, "!llvm.struct<(!llvm.ptr, !llvm.ptr)>");
       }
       return this.builder.createConstant(0, "i32");
     }
@@ -284,13 +281,10 @@ export class ExpressionLowerer {
       this.builder.emit(fnConst + " = func.constant @" + lam.fnName + " : " + fnType);
       let fnPtr = this.builder.nextSSA();
       this.builder.emit(fnPtr + " = builtin.unrealized_conversion_cast " + fnConst + " : " + fnType + " to !llvm.ptr");
-      let u0 = this.builder.nextSSA();
-      this.builder.emit(u0 + " = llvm.mlir.undef : !llvm.struct<(!llvm.ptr, !llvm.ptr)>");
-      let u1 = this.builder.nextSSA();
-      this.builder.emit(u1 + " = llvm.insertvalue " + fnPtr + ", " + u0 + "[0] : !llvm.struct<(!llvm.ptr, !llvm.ptr)>");
-      let u2 = this.builder.nextSSA();
-      this.builder.emit(u2 + " = llvm.insertvalue " + envPtrSSA + ", " + u1 + "[1] : !llvm.struct<(!llvm.ptr, !llvm.ptr)>");
-      return new SSAValue(u2, "!llvm.struct<(!llvm.ptr, !llvm.ptr)>");
+      let cmSSA = this.builder.nextSSA();
+      let escLamSym = this.builder.escapeMlirLocPath(lam.fnName);
+      this.builder.emit(cmSSA + ' = "rype.closure_make"(' + fnPtr + ", " + envPtrSSA + ') {fn_sym = "' + escLamSym + '"} : (!llvm.ptr, !llvm.ptr) -> !llvm.struct<(!llvm.ptr, !llvm.ptr)>');
+      return new SSAValue(cmSSA, "!llvm.struct<(!llvm.ptr, !llvm.ptr)>");
     }
 
     if (t === "MemberExpression") {
