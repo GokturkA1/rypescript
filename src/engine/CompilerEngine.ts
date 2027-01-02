@@ -136,18 +136,18 @@ function disposeErrorOut(errMem: pointer): void {
 
 function getMlirOptPrefix(optLevel: string): string {
   if (optLevel === "O1") {
-    return "rype-devirtualize,rype-closure-opt,rype-union-opt,rype-escape-analysis,convert-rype-to-llvm,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),symbol-dce,";
+    return "rype-ownership-verify,rype-devirtualize,rype-closure-opt,rype-union-opt,rype-escape-analysis,convert-rype-to-llvm,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),symbol-dce,";
   }
   if (optLevel === "O2") {
-    return "rype-devirtualize,rype-closure-opt,rype-union-opt,rype-escape-analysis,convert-rype-to-llvm,inline,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),symbol-dce,";
+    return "rype-ownership-verify,rype-devirtualize,rype-closure-opt,rype-union-opt,rype-escape-analysis,convert-rype-to-llvm,inline,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),symbol-dce,";
   }
   if (optLevel === "O3") {
-    return "rype-devirtualize,rype-closure-opt,rype-union-opt,rype-escape-analysis,convert-rype-to-llvm,inline,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),inline,func.func(canonicalize,cse),symbol-dce,";
+    return "rype-ownership-verify,rype-devirtualize,rype-closure-opt,rype-union-opt,rype-escape-analysis,convert-rype-to-llvm,inline,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),inline,func.func(canonicalize,cse),symbol-dce,";
   }
   if (optLevel === "Os" || optLevel === "Oz") {
-    return "rype-devirtualize,rype-closure-opt,rype-union-opt,rype-escape-analysis,convert-rype-to-llvm,inline,func.func(sccp,canonicalize,cse),symbol-dce,";
+    return "rype-ownership-verify,rype-devirtualize,rype-closure-opt,rype-union-opt,rype-escape-analysis,convert-rype-to-llvm,inline,func.func(sccp,canonicalize,cse),symbol-dce,";
   }
-  return "convert-rype-to-llvm,";
+  return "rype-ownership-verify,convert-rype-to-llvm,";
 }
 
 function getLlvmCodeGenOptLevel(optLevel: string): i32 {

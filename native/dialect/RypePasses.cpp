@@ -12,6 +12,7 @@
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Pass/PassRegistry.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
@@ -411,6 +412,274 @@ static bool tryCleanupDeadAllocaStores(::mlir::Operation *producerOp) {
   return producerOp->use_empty() && cleanupDeadProducerOp(producerOp);
 }
 
+// === PASS 0: rype-ownership-verify ===
+
+enum SlotOwnershipState : uint8_t {
+  kOwnClean = 0,
+  kOwnMoved = 1,
+  kOwnDisposed = 2,
+};
+
+static ::mlir::LLVM::AllocaOp traceSourcePtrSlot(::mlir::Value val,
+                                                 unsigned depth = 0) {
+  if (!val || depth > 8) return nullptr;
+  if (auto castOp = val.getDefiningOp<::mlir::LLVM::BitcastOp>()) {
+    return traceSourcePtrSlot(castOp.getArg(), depth + 1);
+  }
+  if (auto loadOp = val.getDefiningOp<::mlir::LLVM::LoadOp>()) {
+    return loadOp.getAddr().getDefiningOp<::mlir::LLVM::AllocaOp>();
+  }
+  return nullptr;
+}
+
+static bool isOnlyConsumedByMove(::mlir::LLVM::LoadOp loadOp) {
+  bool sawMove = false;
+  for (::mlir::Operation *user : loadOp->getUsers()) {
+    if (::llvm::isa<MoveOp>(user)) {
+      sawMove = true;
+    } else {
+      return false;
+    }
+  }
+  return sawMove;
+}
+
+static bool isOnlyConsumedByDispose(::mlir::LLVM::LoadOp loadOp) {
+  bool sawDispose = false;
+  for (::mlir::Operation *user : loadOp->getUsers()) {
+    if (::llvm::isa<UsingOp>(user)) {
+      sawDispose = true;
+    } else if (auto c = ::llvm::dyn_cast<::mlir::func::CallOp>(user)) {
+      if (c.getCallee() == "free") sawDispose = true;
+      else return false;
+    } else if (auto lc = ::llvm::dyn_cast<::mlir::LLVM::CallOp>(user)) {
+      if (lc.getCallee() && *lc.getCallee() == "free") sawDispose = true;
+      else return false;
+    } else {
+      return false;
+    }
+  }
+  return sawDispose;
+}
+
+static bool isBorrowedValue(::mlir::Value val,
+                            const ::llvm::DenseSet<::mlir::LLVM::AllocaOp> &borrowedSlots,
+                            unsigned depth = 0) {
+  if (!val || depth > 8) return false;
+  if (val.getDefiningOp<BorrowOp>()) return true;
+  if (auto castOp = val.getDefiningOp<::mlir::LLVM::BitcastOp>()) {
+    return isBorrowedValue(castOp.getArg(), borrowedSlots, depth + 1);
+  }
+  if (auto loadOp = val.getDefiningOp<::mlir::LLVM::LoadOp>()) {
+    if (auto slot = loadOp.getAddr().getDefiningOp<::mlir::LLVM::AllocaOp>()) {
+      if (borrowedSlots.contains(slot)) return true;
+    }
+  }
+  return false;
+}
+
+static bool isDisposeCallOp(::mlir::Operation *op) {
+  if (::llvm::isa<UsingOp>(op)) return true;
+  if (auto c = ::llvm::dyn_cast<::mlir::func::CallOp>(op)) {
+    return c.getCallee() == "free";
+  }
+  if (auto lc = ::llvm::dyn_cast<::mlir::LLVM::CallOp>(op)) {
+    return lc.getCallee() && *lc.getCallee() == "free";
+  }
+  return false;
+}
+
+static std::string getSlotDisplayName(::mlir::Operation *op,
+                                      ::llvm::StringRef attrName) {
+  if (auto attr = op->getAttrOfType<::mlir::StringAttr>(attrName)) {
+    if (!attr.getValue().empty()) return attr.getValue().str();
+  }
+  return "<value>";
+}
+
+struct OwnershipState {
+  ::llvm::DenseMap<::mlir::LLVM::AllocaOp, uint8_t> slotState;
+  ::llvm::DenseSet<::mlir::LLVM::AllocaOp> borrowedSlots;
+
+  bool mergeFrom(const OwnershipState &other) {
+    bool changed = false;
+    for (const auto &kv : other.slotState) {
+      if (kv.second == 0) continue;
+      uint8_t &cur = slotState[kv.first];
+      uint8_t next = static_cast<uint8_t>(cur | kv.second);
+      if (next != cur) {
+        cur = next;
+        changed = true;
+      }
+    }
+    for (auto slot : other.borrowedSlots) {
+      if (borrowedSlots.insert(slot).second) changed = true;
+    }
+    return changed;
+  }
+};
+
+struct RypeOwnershipVerifyPass
+    : public ::mlir::PassWrapper<RypeOwnershipVerifyPass,
+                                 ::mlir::OperationPass<::mlir::ModuleOp>> {
+  MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(RypeOwnershipVerifyPass)
+
+  ::llvm::StringRef getArgument() const final { return "rype-ownership-verify"; }
+  ::llvm::StringRef getDescription() const final {
+    return "Verify ownership invariants (use-after-move, double-move, borrowed move/dispose, double-dispose)";
+  }
+
+  bool stepOp(::mlir::Operation &op, OwnershipState &st, bool emitDiag) {
+    bool ok = true;
+    if (auto loadOp = ::llvm::dyn_cast<::mlir::LLVM::LoadOp>(&op)) {
+      if (auto slot = loadOp.getAddr().getDefiningOp<::mlir::LLVM::AllocaOp>()) {
+        uint8_t s = st.slotState.lookup(slot);
+        if (s != kOwnClean && emitDiag) {
+          if ((s & kOwnMoved) && !isOnlyConsumedByMove(loadOp)) {
+            op.emitError("use-after-move: value was moved and not reassigned before use");
+            ok = false;
+          } else if ((s & kOwnDisposed) && !isOnlyConsumedByDispose(loadOp)) {
+            op.emitError("use-after-dispose: value was disposed and not reassigned before use");
+            ok = false;
+          }
+        }
+      }
+    } else if (auto storeOp = ::llvm::dyn_cast<::mlir::LLVM::StoreOp>(&op)) {
+      if (auto slot = storeOp.getAddr().getDefiningOp<::mlir::LLVM::AllocaOp>()) {
+        // Yeniden atama moved/disposed durumunu sıfırlar
+        st.slotState[slot] = kOwnClean;
+        if (isBorrowedValue(storeOp.getValue(), st.borrowedSlots)) {
+          st.borrowedSlots.insert(slot);
+        } else {
+          st.borrowedSlots.erase(slot);
+        }
+      }
+    } else if (auto moveOp = ::llvm::dyn_cast<MoveOp>(&op)) {
+      if (isBorrowedValue(moveOp.getValue(), st.borrowedSlots) && emitDiag) {
+        std::string nm = getSlotDisplayName(moveOp.getOperation(), "var_name");
+        op.emitError("cannot move/dispose borrowed value: '" + nm + "'");
+        ok = false;
+      }
+      if (auto slot = traceSourcePtrSlot(moveOp.getValue())) {
+        uint8_t s = st.slotState.lookup(slot);
+        if (emitDiag) {
+          std::string nm = getSlotDisplayName(moveOp.getOperation(), "var_name");
+          if (s & kOwnMoved) {
+            op.emitError("double-move: value '" + nm + "' moved more than once without reassignment");
+            ok = false;
+          } else if (s & kOwnDisposed) {
+            op.emitError("use-after-dispose: cannot move disposed value '" + nm + "'");
+            ok = false;
+          }
+        }
+        st.slotState[slot] = static_cast<uint8_t>(s | kOwnMoved);
+      }
+    } else if (isDisposeCallOp(&op) && op.getNumOperands() >= 1) {
+      ::mlir::Value targetVal = op.getOperand(0);
+      if (isBorrowedValue(targetVal, st.borrowedSlots) && emitDiag) {
+        op.emitError("cannot move/dispose borrowed value");
+        ok = false;
+      }
+      if (auto slot = traceSourcePtrSlot(targetVal)) {
+        uint8_t s = st.slotState.lookup(slot);
+        if ((s & kOwnDisposed) && emitDiag) {
+          op.emitError("double-dispose: resource disposed more than once without reassignment");
+          ok = false;
+        }
+        st.slotState[slot] = static_cast<uint8_t>(s | kOwnDisposed);
+      }
+    } else if (auto ifOp = ::llvm::dyn_cast<::mlir::scf::IfOp>(&op)) {
+      OwnershipState thenSt = st;
+      if (!verifyRegion(ifOp.getThenRegion(), thenSt, emitDiag)) ok = false;
+      if (!ifOp.getElseRegion().empty()) {
+        OwnershipState elseSt = st;
+        if (!verifyRegion(ifOp.getElseRegion(), elseSt, emitDiag)) ok = false;
+        thenSt.mergeFrom(elseSt);
+      }
+      st = thenSt;
+    } else if (auto whileOp = ::llvm::dyn_cast<::mlir::scf::WhileOp>(&op)) {
+      OwnershipState loopSt = st;
+      if (!verifyRegion(whileOp.getBefore(), loopSt, emitDiag)) ok = false;
+      if (!verifyRegion(whileOp.getAfter(), loopSt, emitDiag)) ok = false;
+      st.mergeFrom(loopSt);
+    } else if (auto forOp = ::llvm::dyn_cast<::mlir::scf::ForOp>(&op)) {
+      OwnershipState loopSt = st;
+      if (!verifyRegion(forOp.getRegion(), loopSt, emitDiag)) ok = false;
+      st.mergeFrom(loopSt);
+    }
+    return ok;
+  }
+
+  bool verifyRegion(::mlir::Region &region, OwnershipState &entryOut, bool emitDiag) {
+    if (region.empty()) return true;
+    ::llvm::DenseMap<::mlir::Block *, OwnershipState> inStates;
+    ::llvm::SmallVector<::mlir::Block *, 16> worklist;
+    ::llvm::DenseSet<::mlir::Block *> inWorklist;
+
+    ::mlir::Block *entry = &region.front();
+    inStates[entry] = entryOut;
+    worklist.push_back(entry);
+    inWorklist.insert(entry);
+
+    // 1. Fixpoint dataflow (diagnostik üretmeden yakınsat)
+    unsigned iter = 0;
+    const unsigned maxIter = 512;
+    while (!worklist.empty() && iter < maxIter) {
+      ++iter;
+      ::mlir::Block *blk = worklist.front();
+      worklist.erase(worklist.begin());
+      inWorklist.erase(blk);
+
+      OwnershipState st = inStates[blk];
+      for (::mlir::Operation &op : *blk) {
+        stepOp(op, st, /*emitDiag=*/false);
+      }
+      entryOut = st;
+      for (::mlir::Block *succ : blk->getSuccessors()) {
+        auto it = inStates.find(succ);
+        if (it == inStates.end()) {
+          inStates[succ] = st;
+          worklist.push_back(succ);
+          inWorklist.insert(succ);
+        } else if (it->second.mergeFrom(st)) {
+          if (inWorklist.insert(succ).second) {
+            worklist.push_back(succ);
+          }
+        }
+      }
+    }
+
+    if (!emitDiag) return true;
+
+    // 2. Yakınsamış blok giriş durumlarıyla tek geçişte denetle (mükerrer diagnostic yok!)
+    bool ok = true;
+    for (::mlir::Block &blk : region) {
+      auto it = inStates.find(&blk);
+      if (it == inStates.end()) continue;
+      OwnershipState st = it->second;
+      for (::mlir::Operation &op : blk) {
+        if (!stepOp(op, st, /*emitDiag=*/true)) ok = false;
+      }
+    }
+    return ok;
+  }
+
+  void runOnOperation() override {
+    ::mlir::ModuleOp module = getOperation();
+    bool allOk = true;
+    module.walk([&](::mlir::func::FuncOp fn) {
+      if (fn.isDeclaration()) return;
+      OwnershipState entryState;
+      if (!verifyRegion(fn.getBody(), entryState, /*emitDiag=*/true)) {
+        allOk = false;
+      }
+    });
+    if (!allOk) {
+      signalPassFailure();
+    }
+  }
+};
+
 // === PASS 1: rype-devirtualize ===
 
 struct RypeDevirtualizePass
@@ -701,6 +970,9 @@ struct ConvertRypeToLLVMPass
     ::llvm::SmallVector<ITableCallOp, 32> itableCallOps;
     ::llvm::SmallVector<ClosureMakeOp, 32> closureMakeOps;
     ::llvm::SmallVector<ClosureCallOp, 32> closureCallOps;
+    ::llvm::SmallVector<MoveOp, 32> moveOps;
+    ::llvm::SmallVector<BorrowOp, 32> borrowOps;
+    ::llvm::SmallVector<UsingOp, 32> usingOps;
     ::llvm::SmallVector<UnionBoxOp, 32> boxOps;
     ::llvm::SmallVector<UnionUnboxOp, 32> unboxOps;
 
@@ -710,6 +982,9 @@ struct ConvertRypeToLLVMPass
       else if (auto ic = ::llvm::dyn_cast<ITableCallOp>(op)) itableCallOps.push_back(ic);
       else if (auto cm = ::llvm::dyn_cast<ClosureMakeOp>(op)) closureMakeOps.push_back(cm);
       else if (auto cc = ::llvm::dyn_cast<ClosureCallOp>(op)) closureCallOps.push_back(cc);
+      else if (auto m = ::llvm::dyn_cast<MoveOp>(op)) moveOps.push_back(m);
+      else if (auto br = ::llvm::dyn_cast<BorrowOp>(op)) borrowOps.push_back(br);
+      else if (auto us = ::llvm::dyn_cast<UsingOp>(op)) usingOps.push_back(us);
       else if (auto b = ::llvm::dyn_cast<UnionBoxOp>(op)) boxOps.push_back(b);
       else if (auto u = ::llvm::dyn_cast<UnionUnboxOp>(op)) unboxOps.push_back(u);
     });
@@ -839,6 +1114,34 @@ struct ConvertRypeToLLVMPass
       cc->erase();
     }
 
+    // 2d. rype.move & rype.borrow -> sıfır çalışma zamanı maliyeti (doğrudan operand)
+    for (MoveOp m : moveOps) {
+      m->getResult(0).replaceAllUsesWith(m.getValue());
+      m->erase();
+    }
+    for (BorrowOp br : borrowOps) {
+      br->getResult(0).replaceAllUsesWith(br.getValue());
+      br->erase();
+    }
+
+    // 2e. rype.using -> null-guard + func.call @<dispose_fn>(val) (loc korunur)
+    for (UsingOp us : usingOps) {
+      ::mlir::Location loc = us.getLoc();
+      ::mlir::OpBuilder builder(us);
+      ::mlir::Value val = us.getValue();
+      ::mlir::Value nullPtr =
+          ::mlir::LLVM::ZeroOp::create(builder, loc, ptrTy);
+      ::mlir::Value isNonNull = ::mlir::LLVM::ICmpOp::create(
+          builder, loc, ::mlir::LLVM::ICmpPredicate::ne, val, nullPtr);
+      auto ifOp = ::mlir::scf::IfOp::create(
+          builder, loc, isNonNull, /*withElseRegion=*/false);
+      ::mlir::OpBuilder thenBuilder = ifOp.getThenBodyBuilder();
+      ::mlir::func::CallOp::create(
+          thenBuilder, loc, us.getDisposeFnAttr(), ::mlir::TypeRange{},
+          ::mlir::ValueRange{val});
+      us->erase();
+    }
+
     // 3. rype.union_box -> !llvm.struct<(i32, i64)> veya heap 16B !llvm.ptr
     for (UnionBoxOp box : boxOps) {
       ::mlir::Location loc = box.getLoc();
@@ -912,6 +1215,9 @@ void registerRypePasses() {
   static bool registered = false;
   if (registered) return;
   registered = true;
+  ::mlir::registerPass([]() -> std::unique_ptr<::mlir::Pass> {
+    return std::make_unique<RypeOwnershipVerifyPass>();
+  });
   ::mlir::registerPass([]() -> std::unique_ptr<::mlir::Pass> {
     return std::make_unique<RypeDevirtualizePass>();
   });

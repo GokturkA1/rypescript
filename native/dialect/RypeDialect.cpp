@@ -19,6 +19,9 @@ void RypeDialect::initialize() {
       ITableCallOp,
       ClosureMakeOp,
       ClosureCallOp,
+      MoveOp,
+      BorrowOp,
+      UsingOp,
       UnionBoxOp,
       UnionUnboxOp>();
 }

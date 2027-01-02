@@ -86,8 +86,60 @@ export class CallLowerer {
     if (callee.type === "Identifier") {
       let cname: string = callee.name;
 
+      if (cname === "move") {
+        let argNode = expr.firstChild;
+        let val = this.ctx.lowerExpression(argNode);
+        if (val.type === "!llvm.ptr") {
+          let vName: string = (argNode !== null && argNode.type === "Identifier") ? argNode.name : "";
+          let mssa: string = this.builder.nextSSA();
+          let srcS: string = val.ssa.length > 0 ? val.ssa : val.ptr;
+          if (vName.length > 0) {
+            this.builder.emit(mssa + ' = "rype.move"(' + srcS + ') {var_name = "' + this.builder.escapeMlirLocPath(vName) + '"} : (!llvm.ptr) -> !llvm.ptr');
+          } else {
+            this.builder.emit(mssa + ' = "rype.move"(' + srcS + ') : (!llvm.ptr) -> !llvm.ptr');
+          }
+          let mres = new SSAValue(mssa, "!llvm.ptr");
+          mres.ptr = mssa;
+          mres.structName = val.structName;
+          mres.isString = val.isString;
+          mres.isArray = val.isArray;
+          mres.isUnion = val.isUnion;
+          mres.isArena = val.isArena;
+          mres.isPool = val.isPool;
+          mres.isFixedBuffer = val.isFixedBuffer;
+          mres.isChannel = val.isChannel;
+          mres.isMap = val.isMap;
+          return mres;
+        }
+        return val;
+      }
+
       if (cname === "borrow") {
-        let val = this.ctx.lowerExpression(expr.firstChild);
+        let argNode = expr.firstChild;
+        let val = this.ctx.lowerExpression(argNode);
+        if (val.type === "!llvm.ptr") {
+          let vName: string = (argNode !== null && argNode.type === "Identifier") ? argNode.name : "";
+          let bssa: string = this.builder.nextSSA();
+          let srcS: string = val.ssa.length > 0 ? val.ssa : val.ptr;
+          if (vName.length > 0) {
+            this.builder.emit(bssa + ' = "rype.borrow"(' + srcS + ') {var_name = "' + this.builder.escapeMlirLocPath(vName) + '"} : (!llvm.ptr) -> !llvm.ptr');
+          } else {
+            this.builder.emit(bssa + ' = "rype.borrow"(' + srcS + ') : (!llvm.ptr) -> !llvm.ptr');
+          }
+          let bres = new SSAValue(bssa, "!llvm.ptr");
+          bres.ptr = bssa;
+          bres.structName = val.structName;
+          bres.isString = val.isString;
+          bres.isArray = val.isArray;
+          bres.isUnion = val.isUnion;
+          bres.isArena = val.isArena;
+          bres.isPool = val.isPool;
+          bres.isFixedBuffer = val.isFixedBuffer;
+          bres.isChannel = val.isChannel;
+          bres.isMap = val.isMap;
+          bres.isBorrowed = true;
+          return bres;
+        }
         val.isBorrowed = true;
         return val;
       }

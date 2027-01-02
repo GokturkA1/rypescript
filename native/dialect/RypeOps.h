@@ -124,6 +124,70 @@ public:
   ::mlir::LogicalResult verify();
 };
 
+// %m = "rype.move"(%val) {var_name = "x"} : (!llvm.ptr) -> !llvm.ptr
+class MoveOp : public ::mlir::Op<
+                   MoveOp,
+                   ::mlir::OpTrait::ZeroRegions,
+                   ::mlir::OpTrait::OneResult,
+                   ::mlir::OpTrait::ZeroSuccessors,
+                   ::mlir::OpTrait::OneOperand> {
+public:
+  using Op::Op;
+  static constexpr ::llvm::StringLiteral getOperationName() { return "rype.move"; }
+  static ::llvm::ArrayRef<::llvm::StringRef> getAttributeNames() {
+    static const ::llvm::StringRef names[] = {"var_name"};
+    return names;
+  }
+
+  ::mlir::Value getValue() { return getOperation()->getOperand(0); }
+  ::mlir::StringAttr getVarNameAttr();
+
+  ::mlir::LogicalResult verify();
+};
+
+// %b = "rype.borrow"(%val) {var_name = "x"} : (!llvm.ptr) -> !llvm.ptr
+class BorrowOp : public ::mlir::Op<
+                     BorrowOp,
+                     ::mlir::OpTrait::ZeroRegions,
+                     ::mlir::OpTrait::OneResult,
+                     ::mlir::OpTrait::ZeroSuccessors,
+                     ::mlir::OpTrait::OneOperand> {
+public:
+  using Op::Op;
+  static constexpr ::llvm::StringLiteral getOperationName() { return "rype.borrow"; }
+  static ::llvm::ArrayRef<::llvm::StringRef> getAttributeNames() {
+    static const ::llvm::StringRef names[] = {"var_name"};
+    return names;
+  }
+
+  ::mlir::Value getValue() { return getOperation()->getOperand(0); }
+  ::mlir::StringAttr getVarNameAttr();
+
+  ::mlir::LogicalResult verify();
+};
+
+// "rype.using"(%val) {dispose_fn = "MyRes_dispose", class_name = "MyRes"} : (!llvm.ptr) -> ()
+class UsingOp : public ::mlir::Op<
+                    UsingOp,
+                    ::mlir::OpTrait::ZeroRegions,
+                    ::mlir::OpTrait::ZeroResults,
+                    ::mlir::OpTrait::ZeroSuccessors,
+                    ::mlir::OpTrait::OneOperand> {
+public:
+  using Op::Op;
+  static constexpr ::llvm::StringLiteral getOperationName() { return "rype.using"; }
+  static ::llvm::ArrayRef<::llvm::StringRef> getAttributeNames() {
+    static const ::llvm::StringRef names[] = {"dispose_fn", "class_name"};
+    return names;
+  }
+
+  ::mlir::Value getValue() { return getOperation()->getOperand(0); }
+  ::mlir::StringAttr getDisposeFnAttr();
+  ::mlir::StringAttr getClassNameAttr();
+
+  ::mlir::LogicalResult verify();
+};
+
 // %u = "rype.union_box"(%val) {tag = 1 : i32} : (T) -> !llvm.ptr | !llvm.struct<(i32, i64)>
 class UnionBoxOp : public ::mlir::Op<
                        UnionBoxOp,
@@ -173,6 +237,9 @@ MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::VCallOp)
 MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::ITableCallOp)
 MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::ClosureMakeOp)
 MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::ClosureCallOp)
+MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::MoveOp)
+MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::BorrowOp)
+MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::UsingOp)
 MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::UnionBoxOp)
 MLIR_DECLARE_EXPLICIT_TYPE_ID(::mlir::rype::UnionUnboxOp)
 

@@ -7,6 +7,9 @@ MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::VCallOp)
 MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::ITableCallOp)
 MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::ClosureMakeOp)
 MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::ClosureCallOp)
+MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::MoveOp)
+MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::BorrowOp)
+MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::UsingOp)
 MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::UnionBoxOp)
 MLIR_DEFINE_EXPLICIT_TYPE_ID(::mlir::rype::UnionUnboxOp)
 
@@ -200,6 +203,55 @@ void NewOp::setStackAlloc(bool value) {
   }
   if (getOperation()->getNumResults() > 1) {
     return emitOpError("supports at most 1 result");
+  }
+  return ::mlir::success();
+}
+
+// === MoveOp ===
+
+::mlir::StringAttr MoveOp::getVarNameAttr() {
+  return getOperation()->getAttrOfType<::mlir::StringAttr>("var_name");
+}
+
+::mlir::LogicalResult MoveOp::verify() {
+  if (!::llvm::isa<::mlir::LLVM::LLVMPointerType>(getOperation()->getOperand(0).getType()) ||
+      !::llvm::isa<::mlir::LLVM::LLVMPointerType>(getOperation()->getResult(0).getType())) {
+    return emitOpError("operand and result must both be !llvm.ptr");
+  }
+  return ::mlir::success();
+}
+
+// === BorrowOp ===
+
+::mlir::StringAttr BorrowOp::getVarNameAttr() {
+  return getOperation()->getAttrOfType<::mlir::StringAttr>("var_name");
+}
+
+::mlir::LogicalResult BorrowOp::verify() {
+  if (!::llvm::isa<::mlir::LLVM::LLVMPointerType>(getOperation()->getOperand(0).getType()) ||
+      !::llvm::isa<::mlir::LLVM::LLVMPointerType>(getOperation()->getResult(0).getType())) {
+    return emitOpError("operand and result must both be !llvm.ptr");
+  }
+  return ::mlir::success();
+}
+
+// === UsingOp ===
+
+::mlir::StringAttr UsingOp::getDisposeFnAttr() {
+  return getOperation()->getAttrOfType<::mlir::StringAttr>("dispose_fn");
+}
+
+::mlir::StringAttr UsingOp::getClassNameAttr() {
+  return getOperation()->getAttrOfType<::mlir::StringAttr>("class_name");
+}
+
+::mlir::LogicalResult UsingOp::verify() {
+  if (!::llvm::isa<::mlir::LLVM::LLVMPointerType>(getOperation()->getOperand(0).getType())) {
+    return emitOpError("operand must be !llvm.ptr");
+  }
+  auto disp = getDisposeFnAttr();
+  if (!disp || disp.getValue().empty()) {
+    return emitOpError("requires non-empty string 'dispose_fn' attribute");
   }
   return ::mlir::success();
 }

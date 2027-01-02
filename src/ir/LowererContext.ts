@@ -122,34 +122,31 @@ export class LowererContext {
       this.builder.emit(gAddr + " = llvm.mlir.addressof @rts_current_jmpbuf : !llvm.ptr");
       this.builder.emit("llvm.store " + frame.prevJmpBufSSA + ", " + gAddr + " : !llvm.ptr, !llvm.ptr");
     }
-    // LIFO sırasıyla using kaynaklarını serbest bırak
+    // LIFO sırasıyla using kaynaklarını rype.using op'u ile serbest bırak
+    // (convert-rype-to-llvm null-guard + func.call @<dispose_fn> olarak indirir)
     let u = frame.usingsHead;
     while (u !== null) {
       let loaded = this.builder.load(new SSAValue(u.ptrSSA, "!llvm.ptr"), "!llvm.ptr");
-      let nullPtr = this.builder.nextSSA();
-      this.builder.emit(nullPtr + " = llvm.mlir.zero : !llvm.ptr");
-      let isNonNull = this.builder.nextSSA();
-      this.builder.emit(isNonNull + ' = llvm.icmp "ne" ' + loaded.ssa + ", " + nullPtr + " : !llvm.ptr");
-      this.builder.emit("scf.if " + isNonNull + " {");
       if (u.isArena) {
-        this.builder.emit("  func.call @rts_arena_destroy(" + loaded.ssa + ") : (!llvm.ptr) -> ()");
+        this.builder.emit('"rype.using"(' + loaded.ssa + ') {dispose_fn = "rts_arena_destroy", class_name = "Arena"} : (!llvm.ptr) -> ()');
       } else if (u.isPool) {
-        this.builder.emit("  func.call @rts_pool_destroy(" + loaded.ssa + ") : (!llvm.ptr) -> ()");
+        this.builder.emit('"rype.using"(' + loaded.ssa + ') {dispose_fn = "rts_pool_destroy", class_name = "Pool"} : (!llvm.ptr) -> ()');
       } else if (u.isFixedBuffer) {
-        this.builder.emit("  func.call @rts_fixed_buffer_destroy(" + loaded.ssa + ") : (!llvm.ptr) -> ()");
+        this.builder.emit('"rype.using"(' + loaded.ssa + ') {dispose_fn = "rts_fixed_buffer_destroy", class_name = "FixedBuffer"} : (!llvm.ptr) -> ()');
       } else if (u.structName.length > 0) {
         let dispFn = u.structName + "_dispose";
+        let escCls = this.builder.escapeMlirLocPath(u.structName);
         if (this.funcRegistry.get(dispFn) !== null) {
-          this.builder.emit("  func.call @" + dispFn + "(" + loaded.ssa + ") : (!llvm.ptr) -> ()");
+          let escDisp = this.builder.escapeMlirLocPath(dispFn);
+          this.builder.emit('"rype.using"(' + loaded.ssa + ') {dispose_fn = "' + escDisp + '", class_name = "' + escCls + '"} : (!llvm.ptr) -> ()');
         } else {
           let destFn = u.structName + "_destroy";
           if (this.funcRegistry.get(destFn) !== null) {
-            this.builder.emit("  func.call @" + destFn + "(" + loaded.ssa + ") : (!llvm.ptr) -> ()");
+            let escDest = this.builder.escapeMlirLocPath(destFn);
+            this.builder.emit('"rype.using"(' + loaded.ssa + ') {dispose_fn = "' + escDest + '", class_name = "' + escCls + '"} : (!llvm.ptr) -> ()');
           }
         }
       }
-      this.builder.emit("  scf.yield");
-      this.builder.emit("}");
       u = u.next;
     }
   }

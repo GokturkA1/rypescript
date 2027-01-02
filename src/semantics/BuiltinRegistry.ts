@@ -115,6 +115,7 @@ export class BuiltinRegistry {
     this.addVar("assert", 1, "void");
     this.addVar("spawn", 1, "pointer");
     this.add1("join", "any", "void");
+    this.add1("move", "any", "any");
     this.add1("borrow", "any", "any");
     this.addVar("exit", 0, "never");
 
