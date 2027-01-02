@@ -11,18 +11,27 @@ export class StringBuilder {
     if (cap <= 0) {
       cap = 64;
     }
+    let mem: pointer = malloc(cap);
+    if (mem === null) {
+      this.capacity = 0;
+      this.length = 0;
+      this.ptr = null;
+      return;
+    }
     this.capacity = cap;
     this.length = 0;
-    this.ptr = malloc(cap);
+    this.ptr = mem;
   }
 
   ensureCapacity(needed: number): void {
+    if (this.ptr === null || needed < 0) return;
     if (this.length + needed >= this.capacity) {
       let newCap = this.capacity * 2;
       if (newCap < this.length + needed + 16) {
         newCap = this.length + needed + 16;
       }
       let newPtr: pointer = malloc(newCap);
+      if (newPtr === null) return;
       for (let i = 0; i < this.length; i++) {
         let b = ptr_read_u8(this.ptr, i);
         ptr_write_u8(newPtr, i, b);
@@ -97,8 +106,10 @@ export class StringBuilder {
   }
 
   toString(): string {
+    if (this.ptr === null || this.length <= 0) return "";
     let len = this.length;
     let strBuf: pointer = malloc(len + 1);
+    if (strBuf === null) return "";
     for (let i = 0; i < len; i++) {
       let b = ptr_read_u8(this.ptr, i);
       ptr_write_u8(strBuf, i, b);

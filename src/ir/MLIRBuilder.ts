@@ -866,7 +866,7 @@ export class MLIRBuilder {
     if (isFloat) {
       let pred: string = "oeq";
       if (op === "==" || op === "===") pred = "oeq";
-      else if (op === "!=" || op === "!==") pred = "one";
+      else if (op === "!=" || op === "!==") pred = "une";
       else if (op === "<") pred = "olt";
       else if (op === "<=") pred = "ole";
       else if (op === ">") pred = "ogt";

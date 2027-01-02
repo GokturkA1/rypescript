@@ -11,9 +11,16 @@ export class Buffer {
     if (cap <= 0) {
       cap = 1;
     }
+    let mem: pointer = malloc(cap);
+    if (mem === null) {
+      this.capacity = 0;
+      this.length = 0;
+      this.ptr = null;
+      return;
+    }
     this.capacity = cap;
     this.length = 0;
-    this.ptr = malloc(cap);
+    this.ptr = mem;
   }
 
   readU8(offset: number): i32 {
@@ -53,8 +60,10 @@ export class Buffer {
   }
 
   toString(): string {
+    if (this.ptr === null || this.length <= 0) return "";
     let len = this.length;
     let strBuf: pointer = malloc(len + 1);
+    if (strBuf === null) return "";
     for (let i = 0; i < len; i++) {
       let b = ptr_read_u8(this.ptr, i);
       ptr_write_u8(strBuf, i, b);

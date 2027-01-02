@@ -9,7 +9,11 @@ export const STDOUT_FILENO: i32 = 1;
 export const STDERR_FILENO: i32 = 2;
 
 export function print(text: string): void {
+  if (text === null) return;
   let len: i64 = text.length as i64;
+  if (len <= 0) return;
+  // Windows UCRT _write unsigned int (32-bit) sınırına uygun güvenli uzunluk
+  if (len > 2147483647) len = 2147483647;
   write(STDOUT_FILENO, text as pointer, len);
 }
 
@@ -21,7 +25,10 @@ export function println(text?: string): void {
 }
 
 export function eprint(text: string): void {
+  if (text === null) return;
   let len: i64 = text.length as i64;
+  if (len <= 0) return;
+  if (len > 2147483647) len = 2147483647;
   write(STDERR_FILENO, text as pointer, len);
 }
 
@@ -36,10 +43,16 @@ export function readLine(): string {
   let cap: number = 64;
   let len: number = 0;
   let buf: pointer = malloc(cap);
+  if (buf === null) return "";
   let chBuf: pointer = malloc(1);
+  if (chBuf === null) {
+    free(buf);
+    return "";
+  }
 
   while (true) {
-    let n: i64 = read(STDIN_FILENO, chBuf, 1);
+    // Windows UCRT _read 32-bit int döndürür; üst 32 bit çöpünü yok saymak için i32
+    let n: i32 = read(STDIN_FILENO, chBuf, 1) as i32;
     if (n <= 0) {
       break;
     }
@@ -54,6 +67,9 @@ export function readLine(): string {
     if (len + 1 >= cap) {
       let newCap: number = cap * 2;
       let newBuf: pointer = malloc(newCap);
+      if (newBuf === null) {
+        break;
+      }
       for (let i = 0; i < len; i++) {
         let byteVal: i32 = ptr_read_u8(buf, i);
         ptr_write_u8(newBuf, i, byteVal);
@@ -70,6 +86,10 @@ export function readLine(): string {
   free(chBuf);
 
   let resultPtr: pointer = malloc(len + 1);
+  if (resultPtr === null) {
+    free(buf);
+    return "";
+  }
   for (let i = 0; i < len; i++) {
     let byteVal: i32 = ptr_read_u8(buf, i);
     ptr_write_u8(resultPtr, i, byteVal);

@@ -2,7 +2,7 @@
 // Platform-bağımsız bağlantı: liboxc_parser (.so / .dll) -L/-l veya hedef bağlayıcı ile bağlanır.
 
 import { File } from "../../std/fs.ts";
-import { dirname, basename, extname, join, normalize } from "../../std/path.ts";
+import { isAbsolute, dirname, basename, extname, join, normalize } from "../../std/path.ts";
 import { eprintln } from "../../std/io.ts";
 import { Process } from "../../std/process.ts";
 import { DecoratorParser, ParseDecoratorsResult } from "./DecoratorParser.ts";
@@ -76,6 +76,75 @@ function endsWithExt(pathStr: string, ext: string): boolean {
     if (pathStr.charCodeAt(pLen - eLen + i) !== ext.charCodeAt(i)) return false;
   }
   return true;
+}
+
+function startsWithPrefix(s: string, prefix: string): boolean {
+  let sLen: number = s.length;
+  let pLen: number = prefix.length;
+  if (sLen < pLen) return false;
+  for (let i: number = 0; i < pLen; i++) {
+    if (s.charCodeAt(i) !== prefix.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
+function extractStdSubpath(specifier: string): string {
+  if (strEquals(specifier, "std")) return "index";
+  if (startsWithPrefix(specifier, "std/")) return specifier.slice(4, specifier.length);
+  if (startsWithPrefix(specifier, "std:")) {
+    let sub: string = specifier.slice(4, specifier.length);
+    if (sub.length === 0) return "index";
+    return sub;
+  }
+  return "";
+}
+
+function tryResolveStdFile(stdDir: string, subPath: string): string {
+  if (stdDir.length === 0) return "";
+  let base: string = normalize(toPosixSlashes(join(stdDir, subPath)));
+  if (File.exists(base)) return base;
+  if (extname(base) !== ".ts") {
+    let withTs: string = base + ".ts";
+    if (File.exists(withTs)) return withTs;
+  }
+  let idxTs: string = normalize(toPosixSlashes(join(base, "index.ts")));
+  if (File.exists(idxTs)) return idxTs;
+  return "";
+}
+
+function resolveStdSpecifier(specifier: string): string {
+  let subPath: string = extractStdSubpath(specifier);
+  if (subPath.length === 0) return "";
+
+  // 1. RYPESCRIPT_STD_DIR env var
+  let envStd: string = Process.getenv("RYPESCRIPT_STD_DIR");
+  if (envStd !== null && envStd.length > 0) {
+    let foundEnv: string = tryResolveStdFile(envStd, subPath);
+    if (foundEnv.length > 0) return foundEnv;
+  }
+
+  // 2. Çalışan rypec ikilisinin yanındaki std/ veya üst dizindeki ../std/
+  if (Process.argc > 0 && Process.argv !== null) {
+    let exePath: string = toPosixSlashes(Process.argv[0]);
+    if (exePath.length > 0) {
+      let exeDir: string = dirname(exePath);
+      let nearStd: string = join(exeDir, "std");
+      let foundNear: string = tryResolveStdFile(nearStd, subPath);
+      if (foundNear.length > 0) return foundNear;
+
+      let parentStd: string = join(join(exeDir, ".."), "std");
+      let foundParent: string = tryResolveStdFile(parentStd, subPath);
+      if (foundParent.length > 0) return foundParent;
+    }
+  }
+
+  // 3. Mevcut çalışma dizinindeki ./std/
+  let foundCwd: string = tryResolveStdFile("std", subPath);
+  if (foundCwd.length > 0) return foundCwd;
+
+  eprintln("[ModuleResolver] Yerleşik std modülü bulunamadı: " + specifier + " (aranan: RYPESCRIPT_STD_DIR, <exe>/std, <exe>/../std, ./std)");
+  Process.exit(1);
+  return "";
 }
 
 function replaceExtWithH(libPath: string, extLen: number): string {
@@ -268,7 +337,16 @@ export class ModuleResolver {
             let srcNode = stmt.get("source");
             if (srcNode === null) continue;
             let specifier: string = toPosixSlashes(srcNode.getString("value"));
-            let targetFile: string = join(dir, specifier);
+            let stdSub: string = extractStdSubpath(specifier);
+            if (stdSub.length > 0) {
+              let stdFile: string = resolveStdSpecifier(specifier);
+              ModuleResolver.visit(stdFile, entryFile, result);
+              continue;
+            }
+
+            let targetFile: string = isAbsolute(specifier)
+              ? normalize(specifier)
+              : join(dir, specifier);
 
             if (endsWithExt(specifier, ".h")) {
               result.addHeaderFile(targetFile);

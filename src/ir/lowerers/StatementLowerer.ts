@@ -224,10 +224,10 @@ export class StatementLowerer {
         if (structName === "Map" || structName === "Set") isMap = true;
 
         let gName = name;
-        if (!this.ctx.globals.has(gName) && this.ctx.currentNamespacePrefix.length > 0) {
+        if (this.ctx.currentNamespacePrefix.length > 0 && this.ctx.globals.has(this.ctx.currentNamespacePrefix + "_" + name)) {
           gName = this.ctx.currentNamespacePrefix + "_" + name;
         }
-        let g = this.ctx.globals.get(gName);
+        let g = this.ctx.isTopLevelMain ? this.ctx.globals.get(gName) : null;
         if (g !== null && this.ctx.symbolTable.get(name) === null) {
           if (initVal !== null) {
             let addr = this.builder.nextSSA();

@@ -460,6 +460,12 @@ export class CompilerEngine {
         if (rFn !== null && LLVMIsDeclaration(rFn) !== 0) {
           LLVMSetValueName2(rFn, rTo as pointer, 5);
         }
+        let mFrom: string = "mkdir";
+        let mTo: string = "_mkdir";
+        let mFn: pointer = LLVMGetNamedFunction(llvmMod, mFrom as pointer);
+        if (mFn !== null && LLVMIsDeclaration(mFn) !== 0) {
+          LLVMSetValueName2(mFn, mTo as pointer, 6);
+        }
       }
 
       LLVMDisposeTargetMachine(tm);

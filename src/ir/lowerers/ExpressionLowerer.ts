@@ -173,9 +173,11 @@ export class ExpressionLowerer {
         return loaded;
       }
 
-      let g = this.ctx.globals.get(idName);
-      if (g === null && this.ctx.currentNamespacePrefix.length > 0) {
-        g = this.ctx.globals.get(this.ctx.currentNamespacePrefix + "_" + idName);
+      let g = this.ctx.currentNamespacePrefix.length > 0
+        ? this.ctx.globals.get(this.ctx.currentNamespacePrefix + "_" + idName)
+        : null;
+      if (g === null) {
+        g = this.ctx.globals.get(idName);
       }
       if (g !== null) {
         let addr = this.builder.nextSSA();
@@ -833,9 +835,11 @@ export class ExpressionLowerer {
           this.builder.store(new SSAValue(sym.ptr, "!llvm.ptr"), newVal);
           return expr.prefix ? newVal : oldVal;
         }
-        let g = this.ctx.globals.get(arg.name);
-        if (g === null && this.ctx.currentNamespacePrefix.length > 0) {
-          g = this.ctx.globals.get(this.ctx.currentNamespacePrefix + "_" + arg.name);
+        let g = this.ctx.currentNamespacePrefix.length > 0
+          ? this.ctx.globals.get(this.ctx.currentNamespacePrefix + "_" + arg.name)
+          : null;
+        if (g === null) {
+          g = this.ctx.globals.get(arg.name);
         }
         if (g !== null) {
           let addr = this.builder.nextSSA();
@@ -996,9 +1000,11 @@ export class ExpressionLowerer {
             return right;
           }
 
-          let g = this.ctx.globals.get(expr.left.name);
-          if (g === null && this.ctx.currentNamespacePrefix.length > 0) {
-            g = this.ctx.globals.get(this.ctx.currentNamespacePrefix + "_" + expr.left.name);
+          let g = this.ctx.currentNamespacePrefix.length > 0
+            ? this.ctx.globals.get(this.ctx.currentNamespacePrefix + "_" + expr.left.name)
+            : null;
+          if (g === null) {
+            g = this.ctx.globals.get(expr.left.name);
           }
           if (g !== null) {
             let addr = this.builder.nextSSA();

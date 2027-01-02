@@ -69,6 +69,7 @@ export class LowererContext {
   currentFunctionRetType: string;
   currentNamespacePrefix: string;
   currentClassName: string;
+  isTopLevelMain: boolean;
   firstSpawnRunner: SpawnRunnerInfo;
   scopeTop: ScopeFrame;
 
@@ -87,6 +88,7 @@ export class LowererContext {
     this.currentFunctionRetType = "";
     this.currentNamespacePrefix = "";
     this.currentClassName = "";
+    this.isTopLevelMain = false;
     this.firstSpawnRunner = null;
     this.scopeTop = null;
   }

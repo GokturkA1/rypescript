@@ -1388,6 +1388,7 @@ export class ASTLowering extends LowererContext {
     }
 
     // Top-level ifadeleri çalıştır
+    this.isTopLevelMain = true;
     currMod = firstModule;
     while (currMod !== null) {
       let jsonStr = currMod.astJson;
@@ -1421,6 +1422,7 @@ export class ASTLowering extends LowererContext {
       }
       currMod = currMod.next;
     }
+    this.isTopLevelMain = false;
 
     if (this.hasUserMain) {
       let argsPtr: string = "%argv";

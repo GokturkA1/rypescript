@@ -317,7 +317,7 @@ jobs:
 
           cp dist-src/linux/rypec dist-src/linux/librypescript_bridge.so dist-src/linux/liboxc_parser.so dist-src/linux/libMLIR-C.so "$LINUX_DIR/"
           chmod 755 "$LINUX_DIR/rypec" "$LINUX_DIR/librypescript_bridge.so" "$LINUX_DIR/liboxc_parser.so" "$LINUX_DIR/libMLIR-C.so"
-          cp std/*.ts "$LINUX_DIR/std/"
+          cp -r std/. "$LINUX_DIR/std/"
           cp LICENSE README.md "$LINUX_DIR/"
           tar -C dist-stage -czf "dist/rypescript-${TAG}-linux-x86_64.tar.gz" "rypescript-${TAG}-linux-x86_64"
 
@@ -330,7 +330,7 @@ jobs:
              dist-src/windows/libMLIR-C.dll.a \
              dist-src/windows/libnode.a \
              "$WIN_DIR/"
-          cp std/*.ts "$WIN_DIR/std/"
+          cp -r std/. "$WIN_DIR/std/"
           cp LICENSE README.md "$WIN_DIR/"
           (cd dist-stage && zip -r "../dist/rypescript-${TAG}-windows-x86_64.zip" "rypescript-${TAG}-windows-x86_64")
 

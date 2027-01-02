@@ -1,24 +1,49 @@
 // std/path.ts
-// RypeScript Standart Kütüphanesi - Dosya Yolu Yardımcıları (Path)
+// RypeScript Standart Kütüphanesi - Dosya Yolu Yardımcıları (POSIX '/' + Windows '\\' ve sürücü harfi)
 
 function isSep(ch: number): boolean {
   return ch === 47 || ch === 92; // '/' or '\\'
+}
+
+function isDriveLetter(ch: number): boolean {
+  return (ch >= 65 && ch <= 90) || (ch >= 97 && ch <= 122);
+}
+
+function hasDrivePrefix(filePath: string): boolean {
+  if (filePath.length < 2) return false;
+  return isDriveLetter(filePath.charCodeAt(0)) && filePath.charCodeAt(1) === 58;
+}
+
+export function isAbsolute(filePath: string): boolean {
+  let len: number = filePath.length;
+  if (len === 0) return false;
+  if (isSep(filePath.charCodeAt(0))) return true;
+  if (len >= 3 && hasDrivePrefix(filePath) && isSep(filePath.charCodeAt(2))) return true;
+  return false;
 }
 
 export function basename(filePath: string): string {
   let len = filePath.length;
   if (len === 0) return "";
 
+  let startBound: number = 0;
+  if (hasDrivePrefix(filePath)) {
+    startBound = 2;
+  }
+
   let end = len;
-  while (end > 0 && isSep(filePath.charCodeAt(end - 1))) {
+  while (end > startBound && isSep(filePath.charCodeAt(end - 1))) {
     end = end - 1;
   }
-  if (end === 0) {
-    return "/";
+  if (end === startBound) {
+    if (startBound === 2 && len > 2 && isSep(filePath.charCodeAt(2))) {
+      return "";
+    }
+    return startBound === 0 ? "/" : "";
   }
 
   let lastSlash = -1;
-  for (let i = end - 1; i >= 0; i--) {
+  for (let i = end - 1; i >= startBound; i--) {
     if (isSep(filePath.charCodeAt(i))) {
       lastSlash = i;
       break;
@@ -26,7 +51,7 @@ export function basename(filePath: string): string {
   }
 
   if (lastSlash === -1) {
-    return filePath.slice(0, end);
+    return filePath.slice(startBound, end);
   }
   return filePath.slice(lastSlash + 1, end);
 }
@@ -35,16 +60,29 @@ export function dirname(filePath: string): string {
   let len = filePath.length;
   if (len === 0) return ".";
 
+  let drivePrefix: string = "";
+  let startBound: number = 0;
+  if (hasDrivePrefix(filePath)) {
+    drivePrefix = filePath.slice(0, 2);
+    startBound = 2;
+  }
+
   let end = len;
-  while (end > 0 && isSep(filePath.charCodeAt(end - 1))) {
+  while (end > startBound && isSep(filePath.charCodeAt(end - 1))) {
     end = end - 1;
   }
-  if (end === 0) {
+  if (end === startBound) {
+    if (startBound === 2) {
+      if (len > 2 && isSep(filePath.charCodeAt(2))) {
+        return drivePrefix + "/";
+      }
+      return drivePrefix + ".";
+    }
     return "/";
   }
 
   let lastSlash = -1;
-  for (let i = end - 1; i >= 0; i--) {
+  for (let i = end - 1; i >= startBound; i--) {
     if (isSep(filePath.charCodeAt(i))) {
       lastSlash = i;
       break;
@@ -52,14 +90,14 @@ export function dirname(filePath: string): string {
   }
 
   if (lastSlash === -1) {
-    return ".";
+    return startBound === 2 ? (drivePrefix + ".") : ".";
   }
-  if (lastSlash === 0) {
-    return "/";
+  if (lastSlash === startBound) {
+    return startBound === 2 ? (drivePrefix + "/") : "/";
   }
 
   let dirEnd = lastSlash;
-  while (dirEnd > 1 && isSep(filePath.charCodeAt(dirEnd - 1))) {
+  while (dirEnd > startBound + 1 && isSep(filePath.charCodeAt(dirEnd - 1))) {
     dirEnd = dirEnd - 1;
   }
   return filePath.slice(0, dirEnd);
@@ -88,7 +126,20 @@ export function normalize(filePath: string): string {
   let len: number = filePath.length;
   if (len === 0) return ".";
 
-  let isAbs: boolean = (filePath.charCodeAt(0) === 47); // '/'
+  let drivePrefix: string = "";
+  let pos: number = 0;
+  let isAbs: boolean = false;
+
+  if (hasDrivePrefix(filePath)) {
+    drivePrefix = filePath.slice(0, 2);
+    pos = 2;
+    if (pos < len && isSep(filePath.charCodeAt(pos))) {
+      isAbs = true;
+    }
+  } else if (isSep(filePath.charCodeAt(0))) {
+    isAbs = true;
+  }
+
   let parts: string[] = [
     "", "", "", "", "", "", "", "",
     "", "", "", "", "", "", "", "",
@@ -101,7 +152,6 @@ export function normalize(filePath: string): string {
   ];
   let partCount: number = 0;
 
-  let pos: number = 0;
   while (pos < len) {
     while (pos < len && isSep(filePath.charCodeAt(pos))) {
       pos = pos + 1;
@@ -133,18 +183,16 @@ export function normalize(filePath: string): string {
     }
   }
 
+  let rootPrefix: string = isAbs ? (drivePrefix + "/") : drivePrefix;
   if (partCount === 0) {
-    return isAbs ? "/" : ".";
+    if (isAbs) return rootPrefix;
+    return drivePrefix.length > 0 ? (drivePrefix + ".") : ".";
   }
 
-  let res: string = isAbs ? "/" : "";
+  let res: string = rootPrefix;
   for (let i: number = 0; i < partCount; i++) {
-    if (i > 0 || isAbs) {
-      if (i > 0) res = res + "/";
-      res = res + parts[i];
-    } else {
-      res = parts[0];
-    }
+    if (i > 0) res = res + "/";
+    res = res + parts[i];
   }
   return res;
 }
@@ -168,6 +216,10 @@ export function join(part1: string, part2: string): string {
 }
 
 export class Path {
+  static isAbsolute(filePath: string): boolean {
+    return isAbsolute(filePath);
+  }
+
   static basename(filePath: string): string {
     return basename(filePath);
   }
