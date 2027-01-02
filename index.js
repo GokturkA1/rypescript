@@ -21,8 +21,11 @@ let isJIT = false;
 let explicitHeaderFile = null;
 let genHeader = false;
 let linkMode = "dynamic";
+let optLevel = "O0";
 const extraLibDirs = [];
 const extraLibs = [];
+
+const VALID_OPT_LEVELS = new Set(["O0", "O1", "O2", "O3", "Os", "Oz"]);
 
 for (let i = 0; i < args.length; i++) {
   const arg = args[i];
@@ -44,6 +47,11 @@ for (let i = 0; i < args.length; i++) {
     dumpLLVM = true;
   } else if (arg === "--jit") {
     isJIT = true;
+  } else if (/^-O(?:[0-3]|s|z)$/.test(arg)) {
+    optLevel = arg.slice(1);
+  } else if (arg.startsWith("-O")) {
+    console.error(`Hata: Geçersiz optimizasyon seviyesi: ${arg} (desteklenen: -O0, -O1, -O2, -O3, -Os, -Oz)`);
+    process.exit(1);
   } else if (arg === "--header") {
     genHeader = true;
     if (i + 1 < args.length && !args[i + 1].startsWith("-")) {
@@ -60,8 +68,14 @@ for (let i = 0; i < args.length; i++) {
   }
 }
 
+if (!VALID_OPT_LEVELS.has(optLevel)) {
+  console.error(`Hata: Geçersiz optimizasyon seviyesi: ${optLevel}`);
+  process.exit(1);
+}
+
 if (!inputFile || !fs.existsSync(inputFile)) {
-  console.log("Kullanım: node index.js <giris_dosyasi.ts> [-o <cikti>] [--target <triple>] [--format <format>] [--standalone] [--static] [--dynamic] [--dump-mlir] [--dump-llvm] [--jit] [--header]");
+  console.log("Kullanım: node index.js <giris_dosyasi.ts> [-o <cikti>] [-O0|-O1|-O2|-O3|-Os|-Oz] [--target <triple>] [--format <format>] [--standalone] [--static] [--dynamic] [--dump-mlir] [--dump-llvm] [--jit] [--header]");
+  console.log("Varsayılan optimizasyon seviyesi: -O0 (hızlı derleme; MLIR/LLVM optimizasyonları -O1 ve üzerinde etkinleşir)");
   process.exit(1);
 }
 
@@ -75,7 +89,7 @@ const targetInfo = TargetManager.resolve({
 });
 
 console.log(`[RTS] Giriş noktası: ${inputFile}`);
-console.log(`[RTS] Hedef Triplet: ${targetInfo.triple} [Format: ${targetInfo.format}, Linker: ${targetInfo.linkerFlavor}, Mod: ${targetInfo.linkMode}]`);
+console.log(`[RTS] Hedef Triplet: ${targetInfo.triple} [Format: ${targetInfo.format}, Linker: ${targetInfo.linkerFlavor}, Mod: ${targetInfo.linkMode}, Opt: -${optLevel}]`);
 
 // 1. Modül Bağımlılık Grafı Çözücü (DFS / Topological Sort)
 const { modules, nativeLibs, headerFiles } = ModuleResolver.resolve(inputFile);
@@ -111,11 +125,11 @@ lowerer.lowerModules(modules);
 const mlirModule = builder.buildFullModule({ targetInfo });
 
 if (dumpMLIR) {
-  console.log("\n=== Üretilen MLIR ===\n" + mlirModule);
+  console.log("\n=== Üretilen MLIR (ham) ===\n" + mlirModule);
 }
 
 // 3. Backend Motoru: MLIR -> LLVM -> Native Executable / Cross Binary / JIT
-CompilerEngine.compile(mlirModule, outputFile, { dumpLLVM, jit: isJIT, targetInfo, nativeLibs, extraLibDirs, extraLibs, linkMode });
+CompilerEngine.compile(mlirModule, outputFile, { dumpLLVM, jit: isJIT, targetInfo, nativeLibs, extraLibDirs, extraLibs, linkMode, optLevel });
 if (!isJIT) {
   console.log(`✓ Başarılı: ./${outputFile} [Format: ${targetInfo.format}, Hedef: ${targetInfo.triple}]`);
 

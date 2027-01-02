@@ -2188,9 +2188,9 @@ export class ASTLowerer {
 
     let attrStr = "";
     if (pragmas.inline) {
-      attrStr = ` attributes {passthrough = ["alwaysinline"]}`;
+      attrStr = ` attributes {llvm.passthrough = ["alwaysinline"]}`;
     } else if (pragmas.noinline) {
-      attrStr = ` attributes {passthrough = ["noinline"]}`;
+      attrStr = ` attributes {no_inline, llvm.passthrough = ["noinline"]}`;
     }
 
     const sig = retType === "none" ? "" : ` -> ${retType}`;

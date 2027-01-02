@@ -41,13 +41,15 @@ export class RuntimeEmitters {
     header += `  llvm.func @calloc(%num: i64, %size: i64) -> !llvm.ptr {\n`;
     header += `    %c0 = llvm.mlir.constant(0 : i64) : i64\n`;
     header += `    %c1 = llvm.mlir.constant(1 : i64) : i64\n`;
+    header += `    %max32 = llvm.mlir.constant(4294967295 : i64) : i64\n`;
+    header += `    %num_gt = llvm.icmp "ugt" %num, %max32 : i64\n`;
+    header += `    %size_gt = llvm.icmp "ugt" %size, %max32 : i64\n`;
+    header += `    %arg_ovf = llvm.or %num_gt, %size_gt : i1\n`;
+    header += `    llvm.cond_br %arg_ovf, ^ret_null, ^do_mul\n`;
+    header += `  ^do_mul:\n`;
     header += `    %total = llvm.mul %num, %size : i64\n`;
-    header += `    %num_nz = llvm.icmp "ne" %num, %c0 : i64\n`;
-    header += `    llvm.cond_br %num_nz, ^check_ovf, ^do_alloc\n`;
-    header += `  ^check_ovf:\n`;
-    header += `    %q = llvm.udiv %total, %num : i64\n`;
-    header += `    %ovf = llvm.icmp "ne" %q, %size : i64\n`;
-    header += `    llvm.cond_br %ovf, ^ret_null, ^do_alloc\n`;
+    header += `    %tot_gt = llvm.icmp "ugt" %total, %max32 : i64\n`;
+    header += `    llvm.cond_br %tot_gt, ^ret_null, ^do_alloc\n`;
     header += `  ^ret_null:\n`;
     header += `    %null = llvm.mlir.zero : !llvm.ptr\n`;
     header += `    llvm.return %null : !llvm.ptr\n`;
@@ -99,7 +101,7 @@ export class RuntimeEmitters {
     let header = "";
 
     // 1. @rts_strlen (Korumalı, null pointer güvenli)
-    header += `  func.func @rts_strlen(%arg0: !llvm.ptr) -> i64 {\n`;
+    header += `  func.func private @rts_strlen(%arg0: !llvm.ptr) -> i64 {\n`;
     header += `    %c0 = llvm.mlir.constant(0 : i64) : i64\n`;
     header += `    %c1 = llvm.mlir.constant(1 : i64) : i64\n`;
     header += `    %c0_i8 = llvm.mlir.constant(0 : i8) : i8\n`;
@@ -129,7 +131,7 @@ export class RuntimeEmitters {
     header += `  }\n\n`;
 
     // 2. @rts_str_concat
-    header += `  func.func @rts_str_concat(%s1: !llvm.ptr, %s2: !llvm.ptr) -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_str_concat(%s1: !llvm.ptr, %s2: !llvm.ptr) -> !llvm.ptr {\n`;
     header += `    %len1 = func.call @rts_strlen(%s1) : (!llvm.ptr) -> i64\n`;
     header += `    %len2 = func.call @rts_strlen(%s2) : (!llvm.ptr) -> i64\n`;
     header += `    %c1 = llvm.mlir.constant(1 : i64) : i64\n`;
@@ -179,7 +181,7 @@ export class RuntimeEmitters {
     header += `  }\n\n`;
 
     // 3. @rts_str_slice (C-Style sıfır sızıntılı alt metin / dilimleme)
-    header += `  func.func @rts_str_slice(%str: !llvm.ptr, %start: i64, %end: i64) -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_str_slice(%str: !llvm.ptr, %start: i64, %end: i64) -> !llvm.ptr {\n`;
     header += `    %c0 = llvm.mlir.constant(0 : i64) : i64\n`;
     header += `    %c1 = llvm.mlir.constant(1 : i64) : i64\n`;
     header += `    %c0_i8 = llvm.mlir.constant(0 : i8) : i8\n`;
@@ -222,7 +224,7 @@ export class RuntimeEmitters {
     header += `  }\n\n`;
 
     // 3. @rts_i64_to_str (Freestanding itoa)
-    header += `  func.func @rts_i64_to_str(%val: i64) -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_i64_to_str(%val: i64) -> !llvm.ptr {\n`;
     header += `    %c0 = llvm.mlir.constant(0 : i64) : i64\n`;
     header += `    %c10 = llvm.mlir.constant(10 : i64) : i64\n`;
     header += `    %c48 = llvm.mlir.constant(48 : i8) : i8\n`;
@@ -309,7 +311,7 @@ export class RuntimeEmitters {
     header += `  }\n\n`;
 
     // 4. @rts_f64_to_str (Freestanding dtoa - Sabit Nokta / NaN/Inf/taşma korumalı)
-    header += `  func.func @rts_f64_to_str(%val: f64) -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_f64_to_str(%val: f64) -> !llvm.ptr {\n`;
     header += `    %c0_f64 = arith.constant 0.0 : f64\n`;
     header += `    %c_inf_f64 = arith.constant 0x7FF0000000000000 : f64\n`;
     header += `    %c_max_safe = arith.constant 9.0e18 : f64\n`;
@@ -521,37 +523,37 @@ export class RuntimeEmitters {
     if (!usedFeatures.printf) return "";
     let header = "";
 
-    header += `  func.func @rts_print_f64(%arg0: f64) {\n`;
+    header += `  func.func private @rts_print_f64(%arg0: f64) {\n`;
     header += `    %fmt = llvm.mlir.addressof @fmt_f64 : !llvm.ptr\n`;
     header += `    llvm.call @printf(%fmt, %arg0) {var_callee_type = !llvm.func<i32 (!llvm.ptr, ...)>} : (!llvm.ptr, f64) -> i32\n`;
     header += `    func.return\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_print_i32(%arg0: i32) {\n`;
+    header += `  func.func private @rts_print_i32(%arg0: i32) {\n`;
     header += `    %fmt = llvm.mlir.addressof @fmt_i32 : !llvm.ptr\n`;
     header += `    llvm.call @printf(%fmt, %arg0) {var_callee_type = !llvm.func<i32 (!llvm.ptr, ...)>} : (!llvm.ptr, i32) -> i32\n`;
     header += `    func.return\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_print_i64(%arg0: i64) {\n`;
+    header += `  func.func private @rts_print_i64(%arg0: i64) {\n`;
     header += `    %fmt = llvm.mlir.addressof @fmt_i64 : !llvm.ptr\n`;
     header += `    llvm.call @printf(%fmt, %arg0) {var_callee_type = !llvm.func<i32 (!llvm.ptr, ...)>} : (!llvm.ptr, i64) -> i32\n`;
     header += `    func.return\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_print_str(%arg0: !llvm.ptr) {\n`;
+    header += `  func.func private @rts_print_str(%arg0: !llvm.ptr) {\n`;
     header += `    %fmt = llvm.mlir.addressof @fmt_str : !llvm.ptr\n`;
     header += `    llvm.call @printf(%fmt, %arg0) {var_callee_type = !llvm.func<i32 (!llvm.ptr, ...)>} : (!llvm.ptr, !llvm.ptr) -> i32\n`;
     header += `    func.return\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_print_ptr(%arg0: !llvm.ptr) {\n`;
+    header += `  func.func private @rts_print_ptr(%arg0: !llvm.ptr) {\n`;
     header += `    %fmt = llvm.mlir.addressof @fmt_ptr : !llvm.ptr\n`;
     header += `    llvm.call @printf(%fmt, %arg0) {var_callee_type = !llvm.func<i32 (!llvm.ptr, ...)>} : (!llvm.ptr, !llvm.ptr) -> i32\n`;
     header += `    func.return\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_print_bool(%arg0: i1) {\n`;
+    header += `  func.func private @rts_print_bool(%arg0: i1) {\n`;
     header += `    %str_t = llvm.mlir.addressof ${symTrue} : !llvm.ptr\n`;
     header += `    %str_f = llvm.mlir.addressof ${symFalse} : !llvm.ptr\n`;
     header += `    %fmt = llvm.mlir.addressof @fmt_str : !llvm.ptr\n`;
@@ -569,13 +571,13 @@ export class RuntimeEmitters {
     header += `    func.return\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_print_space() {\n`;
+    header += `  func.func private @rts_print_space() {\n`;
     header += `    %fmt = llvm.mlir.addressof @fmt_space : !llvm.ptr\n`;
     header += `    llvm.call @printf(%fmt) {var_callee_type = !llvm.func<i32 (!llvm.ptr, ...)>} : (!llvm.ptr) -> i32\n`;
     header += `    func.return\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_print_newline() {\n`;
+    header += `  func.func private @rts_print_newline() {\n`;
     header += `    %fmt = llvm.mlir.addressof @fmt_nl : !llvm.ptr\n`;
     header += `    llvm.call @printf(%fmt) {var_callee_type = !llvm.func<i32 (!llvm.ptr, ...)>} : (!llvm.ptr) -> i32\n`;
     header += `    func.return\n`;
@@ -588,7 +590,7 @@ export class RuntimeEmitters {
     if (!usedFeatures.union) return "";
     let header = "";
 
-    header += `  func.func @rts_union_typeof(%arg0: !llvm.ptr) -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_union_typeof(%arg0: !llvm.ptr) -> !llvm.ptr {\n`;
     header += `    %tag_ptr = llvm.getelementptr %arg0[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>\n`;
     header += `    %tag = llvm.load %tag_ptr : !llvm.ptr -> i32\n`;
     header += `    %c1 = arith.constant 1 : i32\n`;
@@ -626,7 +628,7 @@ export class RuntimeEmitters {
     header += `    func.return %res : !llvm.ptr\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_union_get_number(%arg0: !llvm.ptr) -> f64 {\n`;
+    header += `  func.func private @rts_union_get_number(%arg0: !llvm.ptr) -> f64 {\n`;
     header += `    %tag_ptr = llvm.getelementptr %arg0[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>\n`;
     header += `    %tag = llvm.load %tag_ptr : !llvm.ptr -> i32\n`;
     header += `    %payload_ptr = llvm.getelementptr %arg0[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>\n`;
@@ -647,20 +649,20 @@ export class RuntimeEmitters {
     header += `    func.return %res : f64\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_union_get_string(%arg0: !llvm.ptr) -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_union_get_string(%arg0: !llvm.ptr) -> !llvm.ptr {\n`;
     header += `    %payload_ptr = llvm.getelementptr %arg0[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>\n`;
     header += `    %str = llvm.load %payload_ptr : !llvm.ptr -> !llvm.ptr\n`;
     header += `    func.return %str : !llvm.ptr\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_union_get_bool(%arg0: !llvm.ptr) -> i1 {\n`;
+    header += `  func.func private @rts_union_get_bool(%arg0: !llvm.ptr) -> i1 {\n`;
     header += `    %payload_ptr = llvm.getelementptr %arg0[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>\n`;
     header += `    %b = llvm.load %payload_ptr : !llvm.ptr -> i1\n`;
     header += `    func.return %b : i1\n`;
     header += `  }\n\n`;
 
     if (usedFeatures.printf) {
-      header += `  func.func @rts_print_union(%arg0: !llvm.ptr) {\n`;
+      header += `  func.func private @rts_print_union(%arg0: !llvm.ptr) {\n`;
       header += `    %tag_ptr = llvm.getelementptr %arg0[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>\n`;
       header += `    %tag = llvm.load %tag_ptr : !llvm.ptr -> i32\n`;
       header += `    %payload_ptr = llvm.getelementptr %arg0[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>\n`;
@@ -696,7 +698,7 @@ export class RuntimeEmitters {
       header += `  }\n\n`;
     }
 
-    header += `  func.func @rts_union_to_string(%arg0: !llvm.ptr) -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_union_to_string(%arg0: !llvm.ptr) -> !llvm.ptr {\n`;
     header += `    %tag_ptr = llvm.getelementptr %arg0[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>\n`;
     header += `    %tag = llvm.load %tag_ptr : !llvm.ptr -> i32\n`;
     header += `    %payload_ptr = llvm.getelementptr %arg0[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>\n`;
@@ -739,7 +741,7 @@ export class RuntimeEmitters {
     if (!usedFeatures.map) return "";
     let header = "";
 
-    header += `  func.func @rts_hash_str(%arg0: !llvm.ptr) -> i64 {\n`;
+    header += `  func.func private @rts_hash_str(%arg0: !llvm.ptr) -> i64 {\n`;
     header += `    %c5381 = llvm.mlir.constant(5381 : i64) : i64\n`;
     header += `    %c0 = llvm.mlir.constant(0 : i64) : i64\n`;
     header += `    %c1 = llvm.mlir.constant(1 : i64) : i64\n`;
@@ -780,7 +782,7 @@ export class RuntimeEmitters {
     header += `    func.return %res : i64\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_map_new() -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_map_new() -> !llvm.ptr {\n`;
     header += `    %sz_map = llvm.mlir.constant(24 : i64) : i64\n`;
     header += `    %map = llvm.call @malloc(%sz_map) : (i64) -> !llvm.ptr\n`;
     header += `    %cap = llvm.mlir.constant(64 : i64) : i64\n`;
@@ -796,7 +798,7 @@ export class RuntimeEmitters {
     header += `    func.return %map : !llvm.ptr\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_map_set_str_f64(%map: !llvm.ptr, %key: !llvm.ptr, %val: f64) {\n`;
+    header += `  func.func private @rts_map_set_str_f64(%map: !llvm.ptr, %key: !llvm.ptr, %val: f64) {\n`;
     header += `    %cap_ptr = llvm.getelementptr %map[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, i64, !llvm.ptr)>\n`;
     header += `    %cap = llvm.load %cap_ptr : !llvm.ptr -> i64\n`;
     header += `    %buckets_ptr = llvm.getelementptr %map[0, 2] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, i64, !llvm.ptr)>\n`;
@@ -861,7 +863,7 @@ export class RuntimeEmitters {
     header += `    func.return\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_map_set_str_ptr(%map: !llvm.ptr, %key: !llvm.ptr, %val: !llvm.ptr) {\n`;
+    header += `  func.func private @rts_map_set_str_ptr(%map: !llvm.ptr, %key: !llvm.ptr, %val: !llvm.ptr) {\n`;
     header += `    %cap_ptr = llvm.getelementptr %map[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, i64, !llvm.ptr)>\n`;
     header += `    %cap = llvm.load %cap_ptr : !llvm.ptr -> i64\n`;
     header += `    %buckets_ptr = llvm.getelementptr %map[0, 2] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, i64, !llvm.ptr)>\n`;
@@ -926,7 +928,7 @@ export class RuntimeEmitters {
     header += `    func.return\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_map_get_str_f64(%map: !llvm.ptr, %key: !llvm.ptr) -> f64 {\n`;
+    header += `  func.func private @rts_map_get_str_f64(%map: !llvm.ptr, %key: !llvm.ptr) -> f64 {\n`;
     header += `    %cap_ptr = llvm.getelementptr %map[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, i64, !llvm.ptr)>\n`;
     header += `    %cap = llvm.load %cap_ptr : !llvm.ptr -> i64\n`;
     header += `    %buckets_ptr = llvm.getelementptr %map[0, 2] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, i64, !llvm.ptr)>\n`;
@@ -972,7 +974,7 @@ export class RuntimeEmitters {
     header += `    func.return %res : f64\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_map_get_str_ptr(%map: !llvm.ptr, %key: !llvm.ptr) -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_map_get_str_ptr(%map: !llvm.ptr, %key: !llvm.ptr) -> !llvm.ptr {\n`;
     header += `    %cap_ptr = llvm.getelementptr %map[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, i64, !llvm.ptr)>\n`;
     header += `    %cap = llvm.load %cap_ptr : !llvm.ptr -> i64\n`;
     header += `    %buckets_ptr = llvm.getelementptr %map[0, 2] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, i64, !llvm.ptr)>\n`;
@@ -1017,7 +1019,7 @@ export class RuntimeEmitters {
     header += `    func.return %res : !llvm.ptr\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_map_has_str(%map: !llvm.ptr, %key: !llvm.ptr) -> i1 {\n`;
+    header += `  func.func private @rts_map_has_str(%map: !llvm.ptr, %key: !llvm.ptr) -> i1 {\n`;
     header += `    %cap_ptr = llvm.getelementptr %map[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, i64, !llvm.ptr)>\n`;
     header += `    %cap = llvm.load %cap_ptr : !llvm.ptr -> i64\n`;
     header += `    %buckets_ptr = llvm.getelementptr %map[0, 2] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, i64, !llvm.ptr)>\n`;
@@ -1062,7 +1064,7 @@ export class RuntimeEmitters {
     header += `    func.return %res : i1\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_map_size(%map: !llvm.ptr) -> i64 {\n`;
+    header += `  func.func private @rts_map_size(%map: !llvm.ptr) -> i64 {\n`;
     header += `    %sz_ptr = llvm.getelementptr %map[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i64, i64, !llvm.ptr)>\n`;
     header += `    %sz = llvm.load %sz_ptr : !llvm.ptr -> i64\n`;
     header += `    func.return %sz : i64\n`;
@@ -1076,7 +1078,7 @@ export class RuntimeEmitters {
     let header = "";
 
     // 1. @rts_chan_new(capacity: i64) -> !llvm.ptr
-    header += `  func.func @rts_chan_new(%cap: i64) -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_chan_new(%cap: i64) -> !llvm.ptr {\n`;
     header += `    %c64 = llvm.mlir.constant(64 : i64) : i64\n`;
     header += `    %c0 = llvm.mlir.constant(0 : i64) : i64\n`;
     header += `    %c1 = llvm.mlir.constant(1 : i64) : i64\n`;
@@ -1119,7 +1121,7 @@ export class RuntimeEmitters {
     header += `  }\n\n`;
 
     // 2. @rts_chan_send_f64(chan: !llvm.ptr, val: f64)
-    header += `  func.func @rts_chan_send_f64(%chan: !llvm.ptr, %val: f64) {\n`;
+    header += `  func.func private @rts_chan_send_f64(%chan: !llvm.ptr, %val: f64) {\n`;
     header += `    %c1 = llvm.mlir.constant(1 : i64) : i64\n`;
     header += `    %p_mtx = llvm.getelementptr %chan[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(!llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i64, i64, i64)>\n`;
     header += `    %mtx = llvm.load %p_mtx : !llvm.ptr -> !llvm.ptr\n`;
@@ -1158,7 +1160,7 @@ export class RuntimeEmitters {
     header += `  }\n\n`;
 
     // 3. @rts_chan_recv_f64(chan: !llvm.ptr) -> f64
-    header += `  func.func @rts_chan_recv_f64(%chan: !llvm.ptr) -> f64 {\n`;
+    header += `  func.func private @rts_chan_recv_f64(%chan: !llvm.ptr) -> f64 {\n`;
     header += `    %c0 = llvm.mlir.constant(0 : i64) : i64\n`;
     header += `    %c1 = llvm.mlir.constant(1 : i64) : i64\n`;
     header += `    %p_mtx = llvm.getelementptr %chan[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(!llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i64, i64, i64)>\n`;
@@ -1205,7 +1207,7 @@ export class RuntimeEmitters {
     let header = "";
 
     // 1. ARENA ALLOCATOR (!llvm.struct<(!llvm.ptr, i64, i64)>: buffer, capacity, offset)
-    header += `  func.func @rts_arena_new(%cap: i64) -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_arena_new(%cap: i64) -> !llvm.ptr {\n`;
     header += `    %c24 = llvm.mlir.constant(24 : i64) : i64\n`;
     header += `    %c0 = llvm.mlir.constant(0 : i64) : i64\n`;
     header += `    %c1024 = llvm.mlir.constant(1024 : i64) : i64\n`;
@@ -1222,7 +1224,7 @@ export class RuntimeEmitters {
     header += `    func.return %arena : !llvm.ptr\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_arena_alloc(%arena: !llvm.ptr, %size: i64) -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_arena_alloc(%arena: !llvm.ptr, %size: i64) -> !llvm.ptr {\n`;
     header += `    %c0 = llvm.mlir.constant(0 : i64) : i64\n`;
     header += `    %c7 = llvm.mlir.constant(7 : i64) : i64\n`;
     header += `    %c_mask = llvm.mlir.constant(-8 : i64) : i64\n`;
@@ -1251,14 +1253,14 @@ export class RuntimeEmitters {
     header += `    func.return %res : !llvm.ptr\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_arena_reset(%arena: !llvm.ptr) {\n`;
+    header += `  func.func private @rts_arena_reset(%arena: !llvm.ptr) {\n`;
     header += `    %c0 = llvm.mlir.constant(0 : i64) : i64\n`;
     header += `    %p_off = llvm.getelementptr %arena[0, 2] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(!llvm.ptr, i64, i64)>\n`;
     header += `    llvm.store %c0, %p_off : i64, !llvm.ptr\n`;
     header += `    func.return\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_arena_destroy(%arena: !llvm.ptr) {\n`;
+    header += `  func.func private @rts_arena_destroy(%arena: !llvm.ptr) {\n`;
     header += `    %null = llvm.mlir.zero : !llvm.ptr\n`;
     header += `    %is_null = llvm.icmp "eq" %arena, %null : !llvm.ptr\n`;
     header += `    scf.if %is_null {\n`;
@@ -1272,7 +1274,7 @@ export class RuntimeEmitters {
     header += `  }\n\n`;
 
     // 2. POOL ALLOCATOR (!llvm.struct<(!llvm.ptr, !llvm.ptr, i64, i64)>: buffer, free_list_head, chunk_sz, chunk_cnt)
-    header += `  func.func @rts_pool_new(%chunk_sz: i64, %chunk_cnt: i64) -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_pool_new(%chunk_sz: i64, %chunk_cnt: i64) -> !llvm.ptr {\n`;
     header += `    %c32 = llvm.mlir.constant(32 : i64) : i64\n`;
     header += `    %c8 = llvm.mlir.constant(8 : i64) : i64\n`;
     header += `    %c7 = llvm.mlir.constant(7 : i64) : i64\n`;
@@ -1331,7 +1333,7 @@ export class RuntimeEmitters {
     header += `    func.return %pool : !llvm.ptr\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_pool_alloc(%pool: !llvm.ptr) -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_pool_alloc(%pool: !llvm.ptr) -> !llvm.ptr {\n`;
     header += `    %p_head = llvm.getelementptr %pool[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(!llvm.ptr, !llvm.ptr, i64, i64)>\n`;
     header += `    %head = llvm.load %p_head : !llvm.ptr -> !llvm.ptr\n`;
     header += `    %null_ptr = llvm.mlir.zero : !llvm.ptr\n`;
@@ -1345,7 +1347,7 @@ export class RuntimeEmitters {
     header += `    func.return %head : !llvm.ptr\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_pool_free(%pool: !llvm.ptr, %chunk: !llvm.ptr) {\n`;
+    header += `  func.func private @rts_pool_free(%pool: !llvm.ptr, %chunk: !llvm.ptr) {\n`;
     header += `    %null = llvm.mlir.zero : !llvm.ptr\n`;
     header += `    %pool_null = llvm.icmp "eq" %pool, %null : !llvm.ptr\n`;
     header += `    %chunk_null = llvm.icmp "eq" %chunk, %null : !llvm.ptr\n`;
@@ -1360,7 +1362,7 @@ export class RuntimeEmitters {
     header += `    func.return\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_pool_destroy(%pool: !llvm.ptr) {\n`;
+    header += `  func.func private @rts_pool_destroy(%pool: !llvm.ptr) {\n`;
     header += `    %null = llvm.mlir.zero : !llvm.ptr\n`;
     header += `    %is_null = llvm.icmp "eq" %pool, %null : !llvm.ptr\n`;
     header += `    scf.if %is_null {\n`;
@@ -1374,7 +1376,7 @@ export class RuntimeEmitters {
     header += `  }\n\n`;
 
     // 3. FIXED BUFFER ALLOCATOR (!llvm.struct<(!llvm.ptr, i64, i64)>: buffer, capacity, offset)
-    header += `  func.func @rts_fixed_buffer_new(%cap: i64) -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_fixed_buffer_new(%cap: i64) -> !llvm.ptr {\n`;
     header += `    %c24 = llvm.mlir.constant(24 : i64) : i64\n`;
     header += `    %c0 = llvm.mlir.constant(0 : i64) : i64\n`;
     header += `    %c1 = llvm.mlir.constant(1 : i64) : i64\n`;
@@ -1391,7 +1393,7 @@ export class RuntimeEmitters {
     header += `    func.return %fb : !llvm.ptr\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_fixed_buffer_alloc(%fb: !llvm.ptr, %size: i64) -> !llvm.ptr {\n`;
+    header += `  func.func private @rts_fixed_buffer_alloc(%fb: !llvm.ptr, %size: i64) -> !llvm.ptr {\n`;
     header += `    %c0 = llvm.mlir.constant(0 : i64) : i64\n`;
     header += `    %c7 = llvm.mlir.constant(7 : i64) : i64\n`;
     header += `    %c_mask = llvm.mlir.constant(-8 : i64) : i64\n`;
@@ -1420,14 +1422,14 @@ export class RuntimeEmitters {
     header += `    func.return %res : !llvm.ptr\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_fixed_buffer_reset(%fb: !llvm.ptr) {\n`;
+    header += `  func.func private @rts_fixed_buffer_reset(%fb: !llvm.ptr) {\n`;
     header += `    %c0 = llvm.mlir.constant(0 : i64) : i64\n`;
     header += `    %p_off = llvm.getelementptr %fb[0, 2] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(!llvm.ptr, i64, i64)>\n`;
     header += `    llvm.store %c0, %p_off : i64, !llvm.ptr\n`;
     header += `    func.return\n`;
     header += `  }\n\n`;
 
-    header += `  func.func @rts_fixed_buffer_destroy(%fb: !llvm.ptr) {\n`;
+    header += `  func.func private @rts_fixed_buffer_destroy(%fb: !llvm.ptr) {\n`;
     header += `    %null = llvm.mlir.zero : !llvm.ptr\n`;
     header += `    %is_null = llvm.icmp "eq" %fb, %null : !llvm.ptr\n`;
     header += `    scf.if %is_null {\n`;

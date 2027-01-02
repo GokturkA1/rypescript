@@ -314,8 +314,8 @@ export class SimdLowerer {
       let v = this.lowerExpression(expr.firstChild);
       let idxNode = expr.firstChild.next;
       let laneCount: number = 4;
-      if (strContainsUtil(v.type, "x2>")) laneCount = 2;
-      else if (strContainsUtil(v.type, "x8>")) laneCount = 8;
+      if (strContainsUtil(v.type, "<2x")) laneCount = 2;
+      else if (strContainsUtil(v.type, "<8x")) laneCount = 8;
       if (idxNode.isLiteralNumber) {
         let laneIdx: number = idxNode.numVal;
         if (laneIdx < 0 || laneIdx >= laneCount) {
@@ -356,8 +356,8 @@ export class SimdLowerer {
       let v = this.lowerExpression(expr.firstChild);
       let idxNode = expr.firstChild.next;
       let laneCount: number = 4;
-      if (strContainsUtil(v.type, "x2>")) laneCount = 2;
-      else if (strContainsUtil(v.type, "x8>")) laneCount = 8;
+      if (strContainsUtil(v.type, "<2x")) laneCount = 2;
+      else if (strContainsUtil(v.type, "<8x")) laneCount = 8;
       if (idxNode.isLiteralNumber) {
         let laneIdx: number = idxNode.numVal;
         if (laneIdx < 0 || laneIdx >= laneCount) {

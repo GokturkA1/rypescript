@@ -64,6 +64,19 @@ export declare function LLVMGenericValueToInt(genVal: pointer, isSigned: i32): i
 export declare function LLVMDisposeGenericValue(genVal: pointer): void;
 export declare function LLVMDisposeExecutionEngine(ee: pointer): void;
 
+// New Pass Manager (LLVMRunPasses)
+export declare function LLVMCreatePassBuilderOptions(): pointer;
+export declare function LLVMDisposePassBuilderOptions(opts: pointer): void;
+export declare function LLVMRunPasses(mod: pointer, passes: pointer, tm: pointer, opts: pointer): pointer;
+export declare function LLVMGetErrorMessage(err: pointer): pointer;
+export declare function LLVMDisposeErrorMessage(msg: pointer): void;
+export declare function LLVMGetFirstFunction(mod: pointer): pointer;
+export declare function LLVMGetNextFunction(fn: pointer): pointer;
+export declare function LLVMIsDeclaration(fn: pointer): i32;
+export declare function LLVMGetEnumAttributeKindForName(name: pointer, sLen: i64): i32;
+export declare function LLVMCreateEnumAttribute(ctx: pointer, kindId: i32, val: i64): pointer;
+export declare function LLVMAddAttributeAtIndex(fn: pointer, idx: i32, attr: pointer): void;
+
 export declare function link_elf(argc: i32, argv: pointer): boolean;
 export declare function link_coff(argc: i32, argv: pointer): boolean;
 export declare function link_macho(argc: i32, argv: pointer): boolean;
@@ -109,6 +122,103 @@ function disposeErrorOut(errMem: pointer): void {
   }
 }
 
+function getMlirOptPrefix(optLevel: string): string {
+  if (optLevel === "O1") {
+    return "func.func(sccp,canonicalize,cse,loop-invariant-code-motion),symbol-dce,";
+  }
+  if (optLevel === "O2") {
+    return "inline,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),symbol-dce,";
+  }
+  if (optLevel === "O3") {
+    return "inline,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),inline,func.func(canonicalize,cse),symbol-dce,";
+  }
+  if (optLevel === "Os" || optLevel === "Oz") {
+    return "inline,func.func(sccp,canonicalize,cse),symbol-dce,";
+  }
+  return "";
+}
+
+function getLlvmCodeGenOptLevel(optLevel: string): i32 {
+  if (optLevel === "O1") return 1;
+  if (optLevel === "O2") return 2;
+  if (optLevel === "O3") return 3;
+  if (optLevel === "Os" || optLevel === "Oz") return 2;
+  return 0;
+}
+
+function getLlvmPassPipeline(optLevel: string): string {
+  if (optLevel === "O1") return "default<O1>";
+  if (optLevel === "O2") return "default<O2>";
+  if (optLevel === "O3") return "default<O3>";
+  // LLVM 23 removed "default<Os>"/"default<Oz>" and requires "default<O2>" + optsize/minsize attrs.
+  if (optLevel === "Os") return "default<O2>";
+  if (optLevel === "Oz") return "default<O2>";
+  return "";
+}
+
+function applySizeOptAttributes(llvmMod: pointer, llvmCtx: pointer, optLevel: string): void {
+  if (optLevel !== "Os" && optLevel !== "Oz") return;
+  let optSizeName: string = "optsize";
+  let optSizeKind: i32 = LLVMGetEnumAttributeKindForName(optSizeName as pointer, 7);
+  let optSizeAttr: pointer = optSizeKind !== 0 ? LLVMCreateEnumAttribute(llvmCtx, optSizeKind, 0) : null;
+  let minSizeAttr: pointer = null;
+  if (optLevel === "Oz") {
+    let minSizeName: string = "minsize";
+    let minSizeKind: i32 = LLVMGetEnumAttributeKindForName(minSizeName as pointer, 7);
+    if (minSizeKind !== 0) {
+      minSizeAttr = LLVMCreateEnumAttribute(llvmCtx, minSizeKind, 0);
+    }
+  }
+  if (optSizeAttr === null && minSizeAttr === null) return;
+  let fnIndex: i32 = -1; // LLVMAttributeFunctionIndex = ~0U
+  let fn: pointer = LLVMGetFirstFunction(llvmMod);
+  while (fn !== null) {
+    if (LLVMIsDeclaration(fn) === 0) {
+      if (optSizeAttr !== null) LLVMAddAttributeAtIndex(fn, fnIndex, optSizeAttr);
+      if (minSizeAttr !== null) LLVMAddAttributeAtIndex(fn, fnIndex, minSizeAttr);
+    }
+    fn = LLVMGetNextFunction(fn);
+  }
+}
+
+function runLlvmPassesOnModule(llvmMod: pointer, llvmCtx: pointer, tm: pointer, optLevel: string, passPipeline: string): boolean {
+  if (passPipeline.length === 0) return true;
+  applySizeOptAttributes(llvmMod, llvmCtx, optLevel);
+  let opts: pointer = LLVMCreatePassBuilderOptions();
+  if (opts === null) {
+    eprintln("[Engine] LLVMCreatePassBuilderOptions başarısız!");
+    return false;
+  }
+  let errRef: pointer = LLVMRunPasses(llvmMod, passPipeline as pointer, tm, opts);
+  LLVMDisposePassBuilderOptions(opts);
+  if (errRef !== null) {
+    let msgPtr: pointer = LLVMGetErrorMessage(errRef);
+    eprintln("[Engine] LLVMRunPasses (" + passPipeline + ") başarısız!");
+    if (msgPtr !== null) {
+      eprintln("  [LLVM] " + (msgPtr as string));
+      LLVMDisposeErrorMessage(msgPtr);
+    }
+    return false;
+  }
+  return true;
+}
+
+function dumpLlvmModuleToFile(llvmMod: pointer, outputFile: string): void {
+  let llFile: string = outputFile + ".ll";
+  let dumpErr: pointer = malloc(8);
+  if (dumpErr !== null) {
+    write_ptr(dumpErr, 0, null);
+    let dumpStatus: i32 = LLVMPrintModuleToFile(llvmMod, llFile as pointer, dumpErr);
+    if (dumpStatus !== 0) {
+      eprintln("[Engine] LLVM IR döküm hatası: " + llFile);
+      disposeErrorOut(dumpErr);
+    } else {
+      println("  -> [LLVM IR] " + llFile + " yazıldı.");
+    }
+    free(dumpErr);
+  }
+}
+
 export class CompilerEngine {
   static compile(
     mlirSource: string,
@@ -118,11 +228,20 @@ export class CompilerEngine {
     extraLibDirsHead: ArgNode,
     extraLibsHead: ArgNode,
     dumpLLVM: boolean,
-    isJIT: boolean
+    isJIT: boolean,
+    optLevel: string
   ): boolean {
+    let effectiveOpt: string = optLevel.length > 0 ? optLevel : "O0";
+    if (effectiveOpt !== "O0" && effectiveOpt !== "O1" && effectiveOpt !== "O2" && effectiveOpt !== "O3" && effectiveOpt !== "Os" && effectiveOpt !== "Oz") {
+      eprintln("[Engine] Geçersiz optimizasyon seviyesi: " + effectiveOpt);
+      return false;
+    }
+    let mlirOptPrefix: string = getMlirOptPrefix(effectiveOpt);
+    let llvmPassPipeline: string = getLlvmPassPipeline(effectiveOpt);
+    let codeGenLevel: i32 = getLlvmCodeGenOptLevel(effectiveOpt);
     let hostWin: boolean = TargetManager.hostIsWindows();
 
-    println("  -> [1/6] MLIR ve LLVM motoru başlatılıyor...");
+    println("  -> [1/6] MLIR ve LLVM motoru başlatılıyor (Opt: -" + effectiveOpt + ")...");
     mlirRegisterAllPasses();
 
     let ctx: pointer = mlirContextCreate();
@@ -162,11 +281,11 @@ export class CompilerEngine {
       return false;
     }
 
-    println("  -> [3/6] PassManager lowering pipeline yürütülüyor...");
+    println("  -> [3/6] PassManager lowering pipeline yürütülüyor (MLIR opt: -" + effectiveOpt + ")...");
     let pm: pointer = mlirPassManagerCreate(ctx);
     let opPm: pointer = mlirPassManagerGetAsOpPassManager(pm);
 
-    let pipeline: string = "convert-vector-to-llvm,convert-math-to-llvm,convert-scf-to-cf,convert-cf-to-llvm,convert-arith-to-llvm,convert-func-to-llvm,reconcile-unrealized-casts";
+    let pipeline: string = mlirOptPrefix + "convert-vector-to-llvm,convert-math-to-llvm,convert-scf-to-cf,convert-cf-to-llvm,convert-arith-to-llvm,convert-func-to-llvm,reconcile-unrealized-casts";
     let pipeRes: i32 = 0;
     if (hostWin) {
       let pipeRef: pointer = makeMlirStringRef(pipeline);
@@ -213,28 +332,101 @@ export class CompilerEngine {
       return false;
     }
 
-    if (dumpLLVM) {
-      let llFile: string = outputFile + ".ll";
-      let dumpErr: pointer = malloc(8);
-      if (dumpErr !== null) {
-        write_ptr(dumpErr, 0, null);
-        let dumpStatus: i32 = LLVMPrintModuleToFile(llvmMod, llFile as pointer, dumpErr);
-        if (dumpStatus !== 0) {
-          eprintln("[Engine] LLVM IR döküm hatası: " + llFile);
-          disposeErrorOut(dumpErr);
-        } else {
-          println("  -> [LLVM IR] " + llFile + " yazıldı.");
-        }
-        free(dumpErr);
-      }
-    }
-
     LLVMInitializeX86TargetInfo();
     LLVMInitializeX86Target();
     LLVMInitializeX86TargetMC();
     LLVMInitializeX86AsmPrinter();
 
+    LLVMInitializeWebAssemblyTargetInfo();
+    LLVMInitializeWebAssemblyTarget();
+    LLVMInitializeWebAssemblyTargetMC();
+    LLVMInitializeWebAssemblyAsmPrinter();
+
+    LLVMInitializeAArch64TargetInfo();
+    LLVMInitializeAArch64Target();
+    LLVMInitializeAArch64TargetMC();
+    LLVMInitializeAArch64AsmPrinter();
+
+    LLVMInitializeARMTargetInfo();
+    LLVMInitializeARMTarget();
+    LLVMInitializeARMTargetMC();
+    LLVMInitializeARMAsmPrinter();
+
+    let targetMem: pointer = malloc(8);
+    let errMem: pointer = malloc(8);
+    if (targetMem === null || errMem === null) {
+      if (targetMem !== null) free(targetMem);
+      if (errMem !== null) free(errMem);
+      LLVMDisposeModule(llvmMod);
+      LLVMContextDispose(llvmCtx);
+      mlirPassManagerDestroy(pm);
+      mlirModuleDestroy(mod);
+      mlirContextDestroy(ctx);
+      eprintln("[Engine] Target belleği ayrılamadı!");
+      return false;
+    }
+    write_ptr(targetMem, 0, null);
+    write_ptr(errMem, 0, null);
+
+    let tripleStr: string = targetInfo.triple;
+    let getTargetStatus: i32 = LLVMGetTargetFromTriple(tripleStr as pointer, targetMem, errMem);
+    if (getTargetStatus !== 0) {
+      eprintln("[Engine] LLVM hedef mimariyi desteklemiyor (" + targetInfo.triple + ")");
+      disposeErrorOut(errMem);
+      free(targetMem);
+      free(errMem);
+      LLVMDisposeModule(llvmMod);
+      LLVMContextDispose(llvmCtx);
+      mlirPassManagerDestroy(pm);
+      mlirModuleDestroy(mod);
+      mlirContextDestroy(ctx);
+      return false;
+    }
+
+    let target: pointer = read_ptr(targetMem, 0);
+    free(targetMem);
+    free(errMem);
+
+    let emptyStr: string = "";
+    let cpuStr: string = "generic";
+    let tm: pointer = LLVMCreateTargetMachine(
+      target,
+      tripleStr as pointer,
+      cpuStr as pointer,
+      emptyStr as pointer,
+      codeGenLevel,
+      targetInfo.relocMode,
+      0  // LLVMCodeModelDefault
+    );
+    if (tm === null) {
+      eprintln("[Engine] LLVMCreateTargetMachine başarısız!");
+      LLVMDisposeModule(llvmMod);
+      LLVMContextDispose(llvmCtx);
+      mlirPassManagerDestroy(pm);
+      mlirModuleDestroy(mod);
+      mlirContextDestroy(ctx);
+      return false;
+    }
+
+    if (llvmPassPipeline.length > 0) {
+      println("     LLVM New Pass Manager: " + llvmPassPipeline);
+      if (!runLlvmPassesOnModule(llvmMod, llvmCtx, tm, effectiveOpt, llvmPassPipeline)) {
+        LLVMDisposeTargetMachine(tm);
+        LLVMDisposeModule(llvmMod);
+        LLVMContextDispose(llvmCtx);
+        mlirPassManagerDestroy(pm);
+        mlirModuleDestroy(mod);
+        mlirContextDestroy(ctx);
+        return false;
+      }
+    }
+
+    if (dumpLLVM) {
+      dumpLlvmModuleToFile(llvmMod, outputFile);
+    }
+
     if (isJIT) {
+      LLVMDisposeTargetMachine(tm);
       println("  -> [5/5] [MCJIT] Doğrudan bellek içi yürütme başlatılıyor...");
       LLVMLinkInMCJIT();
       let eeMem: pointer = malloc(8);
@@ -303,77 +495,7 @@ export class CompilerEngine {
       return jitOk;
     }
 
-    LLVMInitializeWebAssemblyTargetInfo();
-    LLVMInitializeWebAssemblyTarget();
-    LLVMInitializeWebAssemblyTargetMC();
-    LLVMInitializeWebAssemblyAsmPrinter();
-
-    LLVMInitializeAArch64TargetInfo();
-    LLVMInitializeAArch64Target();
-    LLVMInitializeAArch64TargetMC();
-    LLVMInitializeAArch64AsmPrinter();
-
-    LLVMInitializeARMTargetInfo();
-    LLVMInitializeARMTarget();
-    LLVMInitializeARMTargetMC();
-    LLVMInitializeARMAsmPrinter();
-
-    println("  -> [5/6] [AOT] LLVM TargetMachine ile doğrudan nesne dosyası üretiliyor (Hedef: " + targetInfo.triple + ", Format: " + targetInfo.format + ")...");
-    let targetMem: pointer = malloc(8);
-    let errMem: pointer = malloc(8);
-    if (targetMem === null || errMem === null) {
-      if (targetMem !== null) free(targetMem);
-      if (errMem !== null) free(errMem);
-      LLVMDisposeModule(llvmMod);
-      LLVMContextDispose(llvmCtx);
-      mlirPassManagerDestroy(pm);
-      mlirModuleDestroy(mod);
-      mlirContextDestroy(ctx);
-      eprintln("[Engine] Target belleği ayrılamadı!");
-      return false;
-    }
-    write_ptr(targetMem, 0, null);
-    write_ptr(errMem, 0, null);
-
-    let tripleStr: string = targetInfo.triple;
-    let getTargetStatus: i32 = LLVMGetTargetFromTriple(tripleStr as pointer, targetMem, errMem);
-    if (getTargetStatus !== 0) {
-      eprintln("[Engine] LLVM hedef mimariyi desteklemiyor (" + targetInfo.triple + ")");
-      disposeErrorOut(errMem);
-      free(targetMem);
-      free(errMem);
-      LLVMDisposeModule(llvmMod);
-      LLVMContextDispose(llvmCtx);
-      mlirPassManagerDestroy(pm);
-      mlirModuleDestroy(mod);
-      mlirContextDestroy(ctx);
-      return false;
-    }
-
-    let target: pointer = read_ptr(targetMem, 0);
-    free(targetMem);
-    free(errMem);
-
-    let emptyStr: string = "";
-    let cpuStr: string = "generic";
-    let tm: pointer = LLVMCreateTargetMachine(
-      target,
-      tripleStr as pointer,
-      cpuStr as pointer,
-      emptyStr as pointer,
-      2, // LLVMCodeGenLevelDefault
-      targetInfo.relocMode,
-      0  // LLVMCodeModelDefault
-    );
-    if (tm === null) {
-      eprintln("[Engine] LLVMCreateTargetMachine başarısız!");
-      LLVMDisposeModule(llvmMod);
-      LLVMContextDispose(llvmCtx);
-      mlirPassManagerDestroy(pm);
-      mlirModuleDestroy(mod);
-      mlirContextDestroy(ctx);
-      return false;
-    }
+    println("  -> [5/6] [AOT] LLVM TargetMachine ile doğrudan nesne dosyası üretiliyor (Hedef: " + targetInfo.triple + ", Format: " + targetInfo.format + ", Opt: -" + effectiveOpt + ")...");
 
     let objExt: string = (targetInfo.isWindows && targetInfo.linkerFlavor === "link_coff") ? ".obj" : ".o";
     let objFile: string = outputFile + objExt;

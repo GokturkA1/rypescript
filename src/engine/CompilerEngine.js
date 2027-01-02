@@ -1,5 +1,5 @@
 // src/engine/CompilerEngine.js
-import { dlopen, getRawPointer, suffix } from "node:ffi";
+import { dlopen, getRawPointer, suffix, toString as ffiToString } from "node:ffi";
 import { existsSync, unlinkSync, readFileSync, writeFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -191,6 +191,19 @@ const { functions: llvm } = dlopen(libLLVM, {
   LLVMGenericValueToInt: { arguments: ["pointer", "int32"], return: "uint64" },
   LLVMDisposeGenericValue: { arguments: ["pointer"], return: "void" },
   LLVMDisposeExecutionEngine: { arguments: ["pointer"], return: "void" },
+
+  // New Pass Manager (LLVMRunPasses)
+  LLVMCreatePassBuilderOptions: { arguments: [], return: "pointer" },
+  LLVMDisposePassBuilderOptions: { arguments: ["pointer"], return: "void" },
+  LLVMRunPasses: { arguments: ["pointer", "pointer", "pointer", "pointer"], return: "pointer" },
+  LLVMGetErrorMessage: { arguments: ["pointer"], return: "pointer" },
+  LLVMDisposeErrorMessage: { arguments: ["pointer"], return: "void" },
+  LLVMGetFirstFunction: { arguments: ["pointer"], return: "pointer" },
+  LLVMGetNextFunction: { arguments: ["pointer"], return: "pointer" },
+  LLVMIsDeclaration: { arguments: ["pointer"], return: "int32" },
+  LLVMGetEnumAttributeKindForName: { arguments: ["pointer", "uint64"], return: "uint32" },
+  LLVMCreateEnumAttribute: { arguments: ["pointer", "uint32", "uint64"], return: "pointer" },
+  LLVMAddAttributeAtIndex: { arguments: ["pointer", "uint32", "pointer"], return: "void" },
 });
 
 // 4. LLD In-Process Bridge (native/bridge/rypescript_bridge.cpp)
@@ -230,9 +243,115 @@ function makeMlirStringRef(buf) {
   return ref;
 }
 
+function normalizeOptLevel(raw) {
+  const lvl = raw == null || raw === "" ? "O0" : String(raw).replace(/^-/, "");
+  if (!["O0", "O1", "O2", "O3", "Os", "Oz"].includes(lvl)) {
+    throw new Error(`[Engine] Geçersiz optimizasyon seviyesi: ${raw} (desteklenen: O0, O1, O2, O3, Os, Oz)`);
+  }
+  return lvl;
+}
+
+function getMlirOptPasses(optLevel) {
+  switch (optLevel) {
+    case "O0":
+      return [];
+    case "O1":
+      return [
+        "func.func(sccp,canonicalize,cse,loop-invariant-code-motion)",
+        "symbol-dce",
+      ];
+    case "O2":
+      return [
+        "inline",
+        "func.func(sccp,canonicalize,cse,loop-invariant-code-motion)",
+        "symbol-dce",
+      ];
+    case "O3":
+      return [
+        "inline",
+        "func.func(sccp,canonicalize,cse,loop-invariant-code-motion)",
+        "inline",
+        "func.func(canonicalize,cse)",
+        "symbol-dce",
+      ];
+    case "Os":
+    case "Oz":
+      return [
+        "inline",
+        "func.func(sccp,canonicalize,cse)",
+        "symbol-dce",
+      ];
+    default:
+      return [];
+  }
+}
+
+function getLlvmCodeGenOptLevel(optLevel) {
+  switch (optLevel) {
+    case "O0": return 0; // LLVMCodeGenLevelNone
+    case "O1": return 1; // LLVMCodeGenLevelLess
+    case "O2": return 2; // LLVMCodeGenLevelDefault
+    case "O3": return 3; // LLVMCodeGenLevelAggressive
+    case "Os": return 2; // LLVMCodeGenLevelDefault
+    case "Oz": return 2; // LLVMCodeGenLevelDefault
+    default: return 0;
+  }
+}
+
+function getLlvmPassPipeline(optLevel) {
+  switch (optLevel) {
+    case "O1": return "default<O1>";
+    case "O2": return "default<O2>";
+    case "O3": return "default<O3>";
+    // LLVM 23 removed "default<Os>"/"default<Oz>" and requires "default<O2>" + optsize/minsize attrs.
+    case "Os": return "default<O2>";
+    case "Oz": return "default<O2>";
+    default: return null;
+  }
+}
+
+function applySizeOptAttributes(mod, llvmCtx, optLevel) {
+  if (optLevel !== "Os" && optLevel !== "Oz") return;
+  const attrNames = optLevel === "Oz" ? ["optsize", "minsize"] : ["optsize"];
+  const attrs = [];
+  for (const name of attrNames) {
+    const nameBuf = Buffer.from(name, "utf8");
+    const kindId = llvm.LLVMGetEnumAttributeKindForName(nameBuf, BigInt(nameBuf.length));
+    if (kindId !== 0) {
+      const attr = llvm.LLVMCreateEnumAttribute(llvmCtx, kindId, 0n);
+      if (attr && attr !== 0n) attrs.push(attr);
+    }
+  }
+  if (attrs.length === 0) return;
+  const FN_INDEX = 0xFFFFFFFF; // LLVMAttributeFunctionIndex
+  let fn = llvm.LLVMGetFirstFunction(mod);
+  while (fn && fn !== 0n) {
+    if (!llvm.LLVMIsDeclaration(fn)) {
+      for (const attr of attrs) {
+        llvm.LLVMAddAttributeAtIndex(fn, FN_INDEX, attr);
+      }
+    }
+    fn = llvm.LLVMGetNextFunction(fn);
+  }
+}
+
+function readCStringFromPtr(ptr) {
+  if (!ptr || ptr === 0n) return "";
+  try {
+    return ffiToString(ptr);
+  } catch {
+    return `0x${ptr.toString(16)}`;
+  }
+}
+
 export class CompilerEngine {
   static compile(mlirSource, outputFile, options = {}) {
-    console.log("  -> [1/6] MLIR ve LLVM motoru başlatılıyor...");
+    const optLevel = normalizeOptLevel(options.optLevel);
+    const mlirOptPasses = getMlirOptPasses(optLevel);
+    const llvmPassPipeline = getLlvmPassPipeline(optLevel);
+    const codeGenOptLevel = getLlvmCodeGenOptLevel(optLevel);
+
+    console.log(`  -> [1/6] MLIR ve LLVM motoru başlatılıyor (Opt: -${optLevel})...`);
     mlir.mlirRegisterAllPasses();
 
     const ctx = mlir.mlirContextCreate();
@@ -282,11 +401,12 @@ export class CompilerEngine {
         throw new Error("[Engine] MLIR Operasyon doğrulaması başarısız!");
       }
 
-      console.log("  -> [3/6] PassManager lowering pipeline yürütülüyor...");
+      console.log(`  -> [3/6] PassManager lowering pipeline yürütülüyor (MLIR opt: -${optLevel}${mlirOptPasses.length > 0 ? " [" + mlirOptPasses.join(",") + "]" : " [atlandı]"})...`);
       pm = mlir.mlirPassManagerCreate(ctx);
       const opm = mlir.mlirPassManagerGetAsOpPassManager(pm);
 
       const pipelineStr = [
+        ...mlirOptPasses,
         "convert-vector-to-llvm",
         "convert-math-to-llvm",
         "convert-scf-to-cf",
@@ -360,7 +480,8 @@ export class CompilerEngine {
         linkMode: options.linkMode,
       });
 
-      if (options.dumpLLVM) {
+      const dumpLlvmIfRequested = () => {
+        if (!options.dumpLLVM) return;
         console.log("\n=== LLVM IR ===");
         const dumpPath = outputFile ? `${outputFile}.ll` : "dump.ll";
         const dumpPathBuf = Buffer.from(dumpPath + "\0", "utf8");
@@ -373,10 +494,75 @@ export class CompilerEngine {
         if (existsSync(dumpPath)) {
           console.log(readFileSync(dumpPath, "utf8"));
         }
-      }
+      };
+
+      const runLlvmPasses = (machine) => {
+        if (!llvmPassPipeline) return;
+        applySizeOptAttributes(llvmMod, llvmCtx, optLevel);
+        const passOpts = llvm.LLVMCreatePassBuilderOptions();
+        if (!passOpts) {
+          throw new Error("[Engine] LLVMCreatePassBuilderOptions başarısız!");
+        }
+        try {
+          const passesBuf = Buffer.from(llvmPassPipeline + "\0", "utf8");
+          const errRef = llvm.LLVMRunPasses(llvmMod, passesBuf, machine, passOpts);
+          if (errRef && errRef !== 0n) {
+            const msgPtr = llvm.LLVMGetErrorMessage(errRef);
+            const detail = readCStringFromPtr(msgPtr);
+            if (msgPtr && msgPtr !== 0n) {
+              llvm.LLVMDisposeErrorMessage(msgPtr);
+            }
+            throw new Error(`[Engine] LLVMRunPasses (${llvmPassPipeline}) başarısız! (${detail})`);
+          }
+        } finally {
+          llvm.LLVMDisposePassBuilderOptions(passOpts);
+        }
+      };
+
+      const createTargetMachine = () => {
+        const tripleBuf = Buffer.from(targetInfo.tripleWithNull, "utf8");
+        const targetOut = Buffer.alloc(8);
+        const errOut = Buffer.alloc(8);
+
+        const getTargetStatus = llvm.LLVMGetTargetFromTriple(tripleBuf, targetOut, errOut);
+        if (getTargetStatus !== 0) {
+          freeLlvmErr(errOut);
+          throw new Error(
+            `[Engine] LLVM kütüphaneniz bu hedef mimariyi desteklemiyor (${targetInfo.triple}). ` +
+            `LLVM kurulurken hedef mimari etkinleştirilmemiş olabilir.`
+          );
+        }
+        const target = targetOut.readBigUInt64LE(0);
+
+        const emptyBuf = Buffer.from("\0", "utf8");
+        const cpuBuf = Buffer.from("generic\0", "utf8");
+        const machine = llvm.LLVMCreateTargetMachine(
+          target,
+          tripleBuf,
+          cpuBuf,
+          emptyBuf,
+          codeGenOptLevel,
+          targetInfo.relocMode,
+          0  // LLVMCodeModelDefault
+        );
+        if (!machine) {
+          throw new Error(`[Engine] LLVMTargetMachine oluşturulamadı (${targetInfo.triple})!`);
+        }
+        return machine;
+      };
 
       // 1. JIT ÇALIŞTIRMA MODU (Sıfır Dosya, Doğrudan Bellekte Yürütme)
       if (options.jit) {
+        if (llvmPassPipeline) {
+          const jitTm = createTargetMachine();
+          try {
+            runLlvmPasses(jitTm);
+          } finally {
+            llvm.LLVMDisposeTargetMachine(jitTm);
+          }
+        }
+        dumpLlvmIfRequested();
+
         console.log("  -> [5/6] [JIT] MCJIT Execution Engine hazırlanıyor...");
         llvm.LLVMLinkInMCJIT();
 
@@ -408,35 +594,15 @@ export class CompilerEngine {
       }
 
       // 2. AOT DERLEME MODU (Doğrudan RAM'den Nesne Dosyasına)
-      console.log(`  -> [5/6] [AOT] LLVM TargetMachine ile doğrudan nesne dosyası üretiliyor (Hedef: ${targetInfo.triple}, Format: ${targetInfo.format})...`);
-      const tripleBuf = Buffer.from(targetInfo.tripleWithNull, "utf8");
-      const targetOut = Buffer.alloc(8);
-      const errOut = Buffer.alloc(8);
+      console.log(`  -> [5/6] [AOT] LLVM TargetMachine ile doğrudan nesne dosyası üretiliyor (Hedef: ${targetInfo.triple}, Format: ${targetInfo.format}, Opt: -${optLevel})...`);
+      tm = createTargetMachine();
 
-      const getTargetStatus = llvm.LLVMGetTargetFromTriple(tripleBuf, targetOut, errOut);
-      if (getTargetStatus !== 0) {
-        freeLlvmErr(errOut);
-        throw new Error(
-          `[Engine] LLVM kütüphaneniz bu hedef mimariyi desteklemiyor (${targetInfo.triple}). ` +
-          `LLVM kurulurken hedef mimari etkinleştirilmemiş olabilir.`
-        );
+      if (llvmPassPipeline) {
+        console.log(`     LLVM New Pass Manager: ${llvmPassPipeline}`);
+        runLlvmPasses(tm);
       }
-      const target = targetOut.readBigUInt64LE(0);
 
-      const emptyBuf = Buffer.from("\0", "utf8");
-      const cpuBuf = Buffer.from("generic\0", "utf8");
-      tm = llvm.LLVMCreateTargetMachine(
-        target,
-        tripleBuf,
-        cpuBuf,
-        emptyBuf,
-        2, // LLVMCodeGenLevelDefault
-        targetInfo.relocMode,
-        0  // LLVMCodeModelDefault
-      );
-      if (!tm) {
-        throw new Error(`[Engine] LLVMTargetMachine oluşturulamadı (${targetInfo.triple})!`);
-      }
+      dumpLlvmIfRequested();
 
       const outExt = path.extname(outputFile);
       const objExt = targetInfo.isWindows && targetInfo.linkerFlavor === "link_coff" ? ".obj" : ".o";

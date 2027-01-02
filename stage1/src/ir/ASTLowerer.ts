@@ -1009,6 +1009,13 @@ export class ASTLowering extends LowererContext {
 
         let header: string = "func.func @" + effectiveName + "(" + paramDefs + ")";
         if (retType !== "none") header = header + " -> " + retType;
+        if (currMod.decorators !== null) {
+          if (currMod.decorators.hasDecorator(fullName, "inline") || currMod.decorators.hasDecorator(baseName, "inline")) {
+            header = header + " attributes {llvm.passthrough = [\"alwaysinline\"]}";
+          } else if (currMod.decorators.hasDecorator(fullName, "noinline") || currMod.decorators.hasDecorator(baseName, "noinline")) {
+            header = header + " attributes {no_inline, llvm.passthrough = [\"noinline\"]}";
+          }
+        }
 
         this.builder.beginFunction(header);
         this.symbolTable.clear();

@@ -37,7 +37,8 @@
     "test:s1": "node tests/run.mjs --stage 1",
     "test:s2": "node tests/run.mjs --stage 2",
     "test": "npm run check:cycles && npm run check:std-parity && npm run test:s0",
-    "bootstrap": "node scripts/bootstrap.mjs"
+    "bootstrap": "node scripts/bootstrap.mjs",
+    "bench": "node scripts/bench.mjs"
   },
   "dependencies": {
     "@oxc-parser/wasm": "^0.60.0",

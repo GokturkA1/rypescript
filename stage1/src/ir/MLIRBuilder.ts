@@ -105,6 +105,24 @@ function strContains(str: string, substr: string): boolean {
   return false;
 }
 
+function formatF64Hex(val: number): string {
+  let buf: pointer = malloc(8);
+  if (buf === null) return "0.0";
+  ptr_write_f64(buf, 0, val);
+  let hexDigits: string = "0123456789ABCDEF";
+  let sb = new StringBuilder(32);
+  sb.append("0x");
+  for (let i: i32 = 7; i >= 0; i = i - 1) {
+    let b: i32 = ptr_read_u8(buf, i) as i32;
+    let hi: i32 = (b >> 4) & 15;
+    let lo: i32 = b & 15;
+    sb.appendChar(hexDigits.charCodeAt(hi));
+    sb.appendChar(hexDigits.charCodeAt(lo));
+  }
+  free(buf);
+  return sb.toString();
+}
+
 function formatFloatStr(val: number): string {
   let s: string = "" + val;
   let len: number = s.length;
@@ -304,7 +322,9 @@ export class MLIRBuilder {
       return vRes;
     }
     let formattedVal: string = "";
-    if (type === "f64" || type === "f32") {
+    if (type === "f64") {
+      formattedVal = formatF64Hex(val);
+    } else if (type === "f32") {
       formattedVal = formatFloatStr(val);
     } else if (type === "i1") {
       formattedVal = val !== 0 ? "1" : "0";
@@ -387,8 +407,8 @@ export class MLIRBuilder {
     if (val.type.length > 7 && val.type.charCodeAt(0) === 118 && val.type.charCodeAt(1) === 101 && val.type.charCodeAt(2) === 99) {
       let len: number = 4;
       let elemType: string = "f32";
-      if (strContains(val.type, "x2>")) len = 2;
-      else if (strContains(val.type, "x8>")) len = 8;
+      if (strContains(val.type, "<2x")) len = 2;
+      else if (strContains(val.type, "<8x")) len = 8;
       if (strContains(val.type, "f64")) elemType = "f64";
       else if (strContains(val.type, "i32")) elemType = "i32";
       else if (strContains(val.type, "i64")) elemType = "i64";
@@ -758,8 +778,8 @@ export class MLIRBuilder {
       let redSSA: string = this.nextSSA();
       let redOp: string = (op === "==" || op === "===") ? "<and>" : "<or>";
       let lenStr: string = "4";
-      if (strContains(left.type, "x2>")) lenStr = "2";
-      else if (strContains(left.type, "x8>")) lenStr = "8";
+      if (strContains(left.type, "<2x")) lenStr = "2";
+      else if (strContains(left.type, "<8x")) lenStr = "8";
       this.emit(redSSA + " = vector.reduction " + redOp + ", " + cmpSSA + " : vector<" + lenStr + "xi1> into i1");
       return new SSAValue(redSSA, "i1");
     }

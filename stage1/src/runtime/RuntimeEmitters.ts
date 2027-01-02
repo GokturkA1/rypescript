@@ -42,13 +42,15 @@ export class RuntimeEmitters {
     sb.appendLine("  llvm.func @calloc(%num: i64, %size: i64) -> !llvm.ptr {");
     sb.appendLine("    %c0 = llvm.mlir.constant(0 : i64) : i64");
     sb.appendLine("    %c1 = llvm.mlir.constant(1 : i64) : i64");
+    sb.appendLine("    %max32 = llvm.mlir.constant(4294967295 : i64) : i64");
+    sb.appendLine('    %num_gt = llvm.icmp "ugt" %num, %max32 : i64');
+    sb.appendLine('    %size_gt = llvm.icmp "ugt" %size, %max32 : i64');
+    sb.appendLine("    %arg_ovf = llvm.or %num_gt, %size_gt : i1");
+    sb.appendLine("    llvm.cond_br %arg_ovf, ^ret_null, ^do_mul");
+    sb.appendLine("  ^do_mul:");
     sb.appendLine("    %total = llvm.mul %num, %size : i64");
-    sb.appendLine('    %num_nz = llvm.icmp "ne" %num, %c0 : i64');
-    sb.appendLine("    llvm.cond_br %num_nz, ^check_ovf, ^do_alloc");
-    sb.appendLine("  ^check_ovf:");
-    sb.appendLine("    %q = llvm.udiv %total, %num : i64");
-    sb.appendLine('    %ovf = llvm.icmp "ne" %q, %size : i64');
-    sb.appendLine("    llvm.cond_br %ovf, ^ret_null, ^do_alloc");
+    sb.appendLine('    %tot_gt = llvm.icmp "ugt" %total, %max32 : i64');
+    sb.appendLine("    llvm.cond_br %tot_gt, ^ret_null, ^do_alloc");
     sb.appendLine("  ^ret_null:");
     sb.appendLine("    %null = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine("    llvm.return %null : !llvm.ptr");
@@ -212,21 +214,21 @@ export class RuntimeEmitters {
   }
 
   static emitPrintf(sb: StringBuilder): void {
-    sb.appendLine("  func.func @rts_print_f64(%arg0: f64) {");
+    sb.appendLine("  func.func private @rts_print_f64(%arg0: f64) {");
     sb.appendLine("    %fmt = llvm.mlir.addressof @fmt_f64 : !llvm.ptr");
     sb.appendLine("    llvm.call @printf(%fmt, %arg0) {var_callee_type = !llvm.func<i32 (!llvm.ptr, ...)>} : (!llvm.ptr, f64) -> i32");
     sb.appendLine("    func.return");
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_print_i32(%arg0: i32) {");
+    sb.appendLine("  func.func private @rts_print_i32(%arg0: i32) {");
     sb.appendLine("    %fmt = llvm.mlir.addressof @fmt_i32 : !llvm.ptr");
     sb.appendLine("    llvm.call @printf(%fmt, %arg0) {var_callee_type = !llvm.func<i32 (!llvm.ptr, ...)>} : (!llvm.ptr, i32) -> i32");
     sb.appendLine("    func.return");
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_print_i64(%arg0: i64) {");
+    sb.appendLine("  func.func private @rts_print_i64(%arg0: i64) {");
     sb.appendLine("    %fmt = llvm.mlir.addressof @fmt_i64 : !llvm.ptr");
     sb.appendLine("    llvm.call @printf(%fmt, %arg0) {var_callee_type = !llvm.func<i32 (!llvm.ptr, ...)>} : (!llvm.ptr, i64) -> i32");
     sb.appendLine("    func.return");
@@ -234,7 +236,7 @@ export class RuntimeEmitters {
     sb.appendLine("");
 
     // Güvenli print_str: kullanıcı string'i asla format string olarak verilmez, satır sonu eklenmez
-    sb.appendLine("  func.func @rts_print_str(%arg0: !llvm.ptr) {");
+    sb.appendLine("  func.func private @rts_print_str(%arg0: !llvm.ptr) {");
     sb.appendLine("    %null = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine('    %is_null = llvm.icmp "eq" %arg0, %null : !llvm.ptr');
     sb.appendLine("    scf.if %is_null {");
@@ -248,14 +250,14 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_print_ptr(%arg0: !llvm.ptr) {");
+    sb.appendLine("  func.func private @rts_print_ptr(%arg0: !llvm.ptr) {");
     sb.appendLine("    %fmt = llvm.mlir.addressof @fmt_ptr : !llvm.ptr");
     sb.appendLine("    llvm.call @printf(%fmt, %arg0) {var_callee_type = !llvm.func<i32 (!llvm.ptr, ...)>} : (!llvm.ptr, !llvm.ptr) -> i32");
     sb.appendLine("    func.return");
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_print_bool(%arg0: i1) {");
+    sb.appendLine("  func.func private @rts_print_bool(%arg0: i1) {");
     sb.appendLine("    %str_t = llvm.mlir.addressof @rts_str_true : !llvm.ptr");
     sb.appendLine("    %str_f = llvm.mlir.addressof @rts_str_false : !llvm.ptr");
     sb.appendLine("    %fmt = llvm.mlir.addressof @fmt_str : !llvm.ptr");
@@ -265,14 +267,14 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_print_space() {");
+    sb.appendLine("  func.func private @rts_print_space() {");
     sb.appendLine("    %fmt = llvm.mlir.addressof @fmt_space : !llvm.ptr");
     sb.appendLine("    llvm.call @printf(%fmt) {var_callee_type = !llvm.func<i32 (!llvm.ptr, ...)>} : (!llvm.ptr) -> i32");
     sb.appendLine("    func.return");
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_print_newline() {");
+    sb.appendLine("  func.func private @rts_print_newline() {");
     sb.appendLine("    %fmt = llvm.mlir.addressof @fmt_nl : !llvm.ptr");
     sb.appendLine("    llvm.call @printf(%fmt) {var_callee_type = !llvm.func<i32 (!llvm.ptr, ...)>} : (!llvm.ptr) -> i32");
     sb.appendLine("    func.return");
@@ -282,7 +284,7 @@ export class RuntimeEmitters {
 
   static emitStrings(sb: StringBuilder): void {
     // @rts_strlen (null korumalı)
-    sb.appendLine("  func.func @rts_strlen(%arg0: !llvm.ptr) -> i64 {");
+    sb.appendLine("  func.func private @rts_strlen(%arg0: !llvm.ptr) -> i64 {");
     sb.appendLine("    %c0 = llvm.mlir.constant(0 : i64) : i64");
     sb.appendLine("    %null = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine('    %is_null = llvm.icmp "eq" %arg0, %null : !llvm.ptr');
@@ -296,7 +298,7 @@ export class RuntimeEmitters {
     sb.appendLine("");
 
     // @rts_str_concat (null ve taşma korumalı)
-    sb.appendLine("  func.func @rts_str_concat(%s1: !llvm.ptr, %s2: !llvm.ptr) -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_str_concat(%s1: !llvm.ptr, %s2: !llvm.ptr) -> !llvm.ptr {");
     sb.appendLine("    %null = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine("    %len1 = func.call @rts_strlen(%s1) : (!llvm.ptr) -> i64");
     sb.appendLine("    %len2 = func.call @rts_strlen(%s2) : (!llvm.ptr) -> i64");
@@ -336,7 +338,7 @@ export class RuntimeEmitters {
     sb.appendLine("");
 
     // @rts_str_slice (null ve sınır korumalı)
-    sb.appendLine("  func.func @rts_str_slice(%str: !llvm.ptr, %start: i64, %end: i64) -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_str_slice(%str: !llvm.ptr, %start: i64, %end: i64) -> !llvm.ptr {");
     sb.appendLine("    %null = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine("    %str_len = func.call @rts_strlen(%str) : (!llvm.ptr) -> i64");
     sb.appendLine("    %c0 = llvm.mlir.constant(0 : i64) : i64");
@@ -373,7 +375,7 @@ export class RuntimeEmitters {
     sb.appendLine("");
 
     // @rts_i64_to_str (INT64_MIN ve null korumalı)
-    sb.appendLine("  func.func @rts_i64_to_str(%val: i64) -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_i64_to_str(%val: i64) -> !llvm.ptr {");
     sb.appendLine("    %null = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine("    %c0 = llvm.mlir.constant(0 : i64) : i64");
     sb.appendLine("    %c10 = llvm.mlir.constant(10 : i64) : i64");
@@ -472,7 +474,7 @@ export class RuntimeEmitters {
     sb.appendLine("");
 
     // @rts_f64_to_str (NaN, Infinity, -Infinity ve Overflow korumalı)
-    sb.appendLine("  func.func @rts_f64_to_str(%val: f64) -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_f64_to_str(%val: f64) -> !llvm.ptr {");
     sb.appendLine("    %c0_f64 = arith.constant 0.0 : f64");
     sb.appendLine("    %c_inf_f64 = arith.constant 0x7FF0000000000000 : f64");
     sb.appendLine("    %c_max_safe = arith.constant 9.0e18 : f64");
@@ -668,7 +670,7 @@ export class RuntimeEmitters {
   }
 
   static emitUnion(sb: StringBuilder, hasPrintf: boolean): void {
-    sb.appendLine("  func.func @rts_union_typeof(%arg0: !llvm.ptr) -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_union_typeof(%arg0: !llvm.ptr) -> !llvm.ptr {");
     sb.appendLine("    %tag_ptr = llvm.getelementptr %arg0[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>");
     sb.appendLine("    %tag = llvm.load %tag_ptr : !llvm.ptr -> i32");
     sb.appendLine("    %c1 = arith.constant 1 : i32");
@@ -691,7 +693,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_union_get_number(%arg0: !llvm.ptr) -> f64 {");
+    sb.appendLine("  func.func private @rts_union_get_number(%arg0: !llvm.ptr) -> f64 {");
     sb.appendLine("    %tag_ptr = llvm.getelementptr %arg0[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>");
     sb.appendLine("    %tag = llvm.load %tag_ptr : !llvm.ptr -> i32");
     sb.appendLine("    %payload_ptr = llvm.getelementptr %arg0[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>");
@@ -709,14 +711,14 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_union_get_string(%arg0: !llvm.ptr) -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_union_get_string(%arg0: !llvm.ptr) -> !llvm.ptr {");
     sb.appendLine("    %payload_ptr = llvm.getelementptr %arg0[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>");
     sb.appendLine("    %str = llvm.load %payload_ptr : !llvm.ptr -> !llvm.ptr");
     sb.appendLine("    func.return %str : !llvm.ptr");
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_union_get_bool(%arg0: !llvm.ptr) -> i1 {");
+    sb.appendLine("  func.func private @rts_union_get_bool(%arg0: !llvm.ptr) -> i1 {");
     sb.appendLine("    %payload_ptr = llvm.getelementptr %arg0[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>");
     sb.appendLine("    %b = llvm.load %payload_ptr : !llvm.ptr -> i1");
     sb.appendLine("    func.return %b : i1");
@@ -724,7 +726,7 @@ export class RuntimeEmitters {
     sb.appendLine("");
 
     if (hasPrintf) {
-      sb.appendLine("  func.func @rts_print_union(%arg0: !llvm.ptr) {");
+      sb.appendLine("  func.func private @rts_print_union(%arg0: !llvm.ptr) {");
       sb.appendLine("    %tag_ptr = llvm.getelementptr %arg0[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>");
       sb.appendLine("    %tag = llvm.load %tag_ptr : !llvm.ptr -> i32");
       sb.appendLine("    %payload_ptr = llvm.getelementptr %arg0[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>");
@@ -761,7 +763,7 @@ export class RuntimeEmitters {
       sb.appendLine("");
     }
 
-    sb.appendLine("  func.func @rts_union_to_string(%arg0: !llvm.ptr) -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_union_to_string(%arg0: !llvm.ptr) -> !llvm.ptr {");
     sb.appendLine("    %tag_ptr = llvm.getelementptr %arg0[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>");
     sb.appendLine("    %tag = llvm.load %tag_ptr : !llvm.ptr -> i32");
     sb.appendLine("    %payload_ptr = llvm.getelementptr %arg0[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>");
@@ -801,7 +803,7 @@ export class RuntimeEmitters {
 
   static emitMapSet(sb: StringBuilder): void {
     // @rts_hash_str (null korumalı djb2)
-    sb.appendLine("  func.func @rts_hash_str(%arg0: !llvm.ptr) -> i64 {");
+    sb.appendLine("  func.func private @rts_hash_str(%arg0: !llvm.ptr) -> i64 {");
     sb.appendLine("    %c5381 = llvm.mlir.constant(5381 : i64) : i64");
     sb.appendLine("    %c0 = llvm.mlir.constant(0 : i64) : i64");
     sb.appendLine("    %c1 = llvm.mlir.constant(1 : i64) : i64");
@@ -843,7 +845,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_map_new() -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_map_new() -> !llvm.ptr {");
     sb.appendLine("    %null = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine("    %sz_map = llvm.mlir.constant(24 : i64) : i64");
     sb.appendLine("    %map = llvm.call @malloc(%sz_map) : (i64) -> !llvm.ptr");
@@ -871,7 +873,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_map_set_str_f64(%map: !llvm.ptr, %key: !llvm.ptr, %val: f64) {");
+    sb.appendLine("  func.func private @rts_map_set_str_f64(%map: !llvm.ptr, %key: !llvm.ptr, %val: f64) {");
     sb.appendLine("    %null_ptr = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine('    %m_null = llvm.icmp "eq" %map, %null_ptr : !llvm.ptr');
     sb.appendLine("    cf.cond_br %m_null, ^ret_void, ^ok");
@@ -942,7 +944,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_map_set_str_ptr(%map: !llvm.ptr, %key: !llvm.ptr, %val: !llvm.ptr) {");
+    sb.appendLine("  func.func private @rts_map_set_str_ptr(%map: !llvm.ptr, %key: !llvm.ptr, %val: !llvm.ptr) {");
     sb.appendLine("    %null_ptr = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine('    %m_null = llvm.icmp "eq" %map, %null_ptr : !llvm.ptr');
     sb.appendLine("    cf.cond_br %m_null, ^ret_void, ^ok");
@@ -1013,7 +1015,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_map_get_str_f64(%map: !llvm.ptr, %key: !llvm.ptr) -> f64 {");
+    sb.appendLine("  func.func private @rts_map_get_str_f64(%map: !llvm.ptr, %key: !llvm.ptr) -> f64 {");
     sb.appendLine("    %null_ptr = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine("    %c0_f64 = arith.constant 0.0 : f64");
     sb.appendLine('    %m_null = llvm.icmp "eq" %map, %null_ptr : !llvm.ptr');
@@ -1065,7 +1067,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_map_get_str_ptr(%map: !llvm.ptr, %key: !llvm.ptr) -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_map_get_str_ptr(%map: !llvm.ptr, %key: !llvm.ptr) -> !llvm.ptr {");
     sb.appendLine("    %null_ptr = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine('    %m_null = llvm.icmp "eq" %map, %null_ptr : !llvm.ptr');
     sb.appendLine("    cf.cond_br %m_null, ^ret_null, ^ok");
@@ -1116,7 +1118,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_map_has_str(%map: !llvm.ptr, %key: !llvm.ptr) -> i1 {");
+    sb.appendLine("  func.func private @rts_map_has_str(%map: !llvm.ptr, %key: !llvm.ptr) -> i1 {");
     sb.appendLine("    %null_ptr = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine("    %false_val = arith.constant false");
     sb.appendLine('    %m_null = llvm.icmp "eq" %map, %null_ptr : !llvm.ptr');
@@ -1167,7 +1169,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_map_size(%map: !llvm.ptr) -> i64 {");
+    sb.appendLine("  func.func private @rts_map_size(%map: !llvm.ptr) -> i64 {");
     sb.appendLine("    %null_ptr = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine("    %c0 = llvm.mlir.constant(0 : i64) : i64");
     sb.appendLine('    %m_null = llvm.icmp "eq" %map, %null_ptr : !llvm.ptr');
@@ -1184,7 +1186,7 @@ export class RuntimeEmitters {
 
   static emitAllocators(sb: StringBuilder): void {
     // 1. Arena Allocator
-    sb.appendLine("  func.func @rts_arena_new(%cap: i64) -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_arena_new(%cap: i64) -> !llvm.ptr {");
     sb.appendLine("    %c24 = llvm.mlir.constant(24 : i64) : i64");
     sb.appendLine("    %c0 = llvm.mlir.constant(0 : i64) : i64");
     sb.appendLine("    %c1024 = llvm.mlir.constant(1024 : i64) : i64");
@@ -1210,7 +1212,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_arena_alloc(%arena: !llvm.ptr, %size: i64) -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_arena_alloc(%arena: !llvm.ptr, %size: i64) -> !llvm.ptr {");
     sb.appendLine("    %c0 = llvm.mlir.constant(0 : i64) : i64");
     sb.appendLine("    %c7 = llvm.mlir.constant(7 : i64) : i64");
     sb.appendLine("    %c_mask = llvm.mlir.constant(-8 : i64) : i64");
@@ -1246,7 +1248,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_arena_reset(%arena: !llvm.ptr) {");
+    sb.appendLine("  func.func private @rts_arena_reset(%arena: !llvm.ptr) {");
     sb.appendLine("    %null = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine('    %a_null = llvm.icmp "eq" %arena, %null : !llvm.ptr');
     sb.appendLine("    scf.if %a_null {");
@@ -1259,7 +1261,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_arena_destroy(%arena: !llvm.ptr) {");
+    sb.appendLine("  func.func private @rts_arena_destroy(%arena: !llvm.ptr) {");
     sb.appendLine("    %null = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine('    %a_null = llvm.icmp "eq" %arena, %null : !llvm.ptr');
     sb.appendLine("    scf.if %a_null {");
@@ -1274,7 +1276,7 @@ export class RuntimeEmitters {
     sb.appendLine("");
 
     // 2. Pool Allocator (chunk_cnt <= 0 clamp + mul overflow + null guards)
-    sb.appendLine("  func.func @rts_pool_new(%chunk_sz: i64, %chunk_cnt: i64) -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_pool_new(%chunk_sz: i64, %chunk_cnt: i64) -> !llvm.ptr {");
     sb.appendLine("    %c32 = llvm.mlir.constant(32 : i64) : i64");
     sb.appendLine("    %c8 = llvm.mlir.constant(8 : i64) : i64");
     sb.appendLine("    %c7 = llvm.mlir.constant(7 : i64) : i64");
@@ -1341,7 +1343,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_pool_alloc(%pool: !llvm.ptr) -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_pool_alloc(%pool: !llvm.ptr) -> !llvm.ptr {");
     sb.appendLine("    %null_ptr = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine('    %pn = llvm.icmp "eq" %pool, %null_ptr : !llvm.ptr');
     sb.appendLine("    scf.if %pn {");
@@ -1361,7 +1363,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_pool_free(%pool: !llvm.ptr, %chunk: !llvm.ptr) {");
+    sb.appendLine("  func.func private @rts_pool_free(%pool: !llvm.ptr, %chunk: !llvm.ptr) {");
     sb.appendLine("    %null = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine('    %pn = llvm.icmp "eq" %pool, %null : !llvm.ptr');
     sb.appendLine('    %cn = llvm.icmp "eq" %chunk, %null : !llvm.ptr');
@@ -1377,7 +1379,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_pool_destroy(%pool: !llvm.ptr) {");
+    sb.appendLine("  func.func private @rts_pool_destroy(%pool: !llvm.ptr) {");
     sb.appendLine("    %null = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine('    %pn = llvm.icmp "eq" %pool, %null : !llvm.ptr');
     sb.appendLine("    scf.if %pn {");
@@ -1392,7 +1394,7 @@ export class RuntimeEmitters {
     sb.appendLine("");
 
     // 3. FixedBuffer Allocator (cap <= 0 clamp + negatif/wrap-around kontrolü)
-    sb.appendLine("  func.func @rts_fixed_buffer_new(%cap: i64) -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_fixed_buffer_new(%cap: i64) -> !llvm.ptr {");
     sb.appendLine("    %c24 = llvm.mlir.constant(24 : i64) : i64");
     sb.appendLine("    %c0 = llvm.mlir.constant(0 : i64) : i64");
     sb.appendLine("    %c1 = llvm.mlir.constant(1 : i64) : i64");
@@ -1418,7 +1420,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_fixed_buffer_alloc(%fb: !llvm.ptr, %size: i64) -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_fixed_buffer_alloc(%fb: !llvm.ptr, %size: i64) -> !llvm.ptr {");
     sb.appendLine("    %c0 = llvm.mlir.constant(0 : i64) : i64");
     sb.appendLine("    %c7 = llvm.mlir.constant(7 : i64) : i64");
     sb.appendLine("    %c_mask = llvm.mlir.constant(-8 : i64) : i64");
@@ -1454,7 +1456,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_fixed_buffer_reset(%fb: !llvm.ptr) {");
+    sb.appendLine("  func.func private @rts_fixed_buffer_reset(%fb: !llvm.ptr) {");
     sb.appendLine("    %null = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine('    %fn = llvm.icmp "eq" %fb, %null : !llvm.ptr');
     sb.appendLine("    scf.if %fn {");
@@ -1467,7 +1469,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_fixed_buffer_destroy(%fb: !llvm.ptr) {");
+    sb.appendLine("  func.func private @rts_fixed_buffer_destroy(%fb: !llvm.ptr) {");
     sb.appendLine("    %null = llvm.mlir.zero : !llvm.ptr");
     sb.appendLine('    %fn = llvm.icmp "eq" %fb, %null : !llvm.ptr');
     sb.appendLine("    scf.if %fn {");
@@ -1483,7 +1485,7 @@ export class RuntimeEmitters {
   }
 
   static emitChannels(sb: StringBuilder): void {
-    sb.appendLine("  func.func @rts_chan_new(%cap: i64) -> !llvm.ptr {");
+    sb.appendLine("  func.func private @rts_chan_new(%cap: i64) -> !llvm.ptr {");
     sb.appendLine("    %c64 = llvm.mlir.constant(64 : i64) : i64");
     sb.appendLine("    %c0 = llvm.mlir.constant(0 : i64) : i64");
     sb.appendLine("    %c1 = llvm.mlir.constant(1 : i64) : i64");
@@ -1539,7 +1541,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_chan_send_f64(%chan: !llvm.ptr, %val: f64) {");
+    sb.appendLine("  func.func private @rts_chan_send_f64(%chan: !llvm.ptr, %val: f64) {");
     sb.appendLine("    %c1 = llvm.mlir.constant(1 : i64) : i64");
     sb.appendLine("    %p_mtx = llvm.getelementptr %chan[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(!llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i64, i64, i64)>");
     sb.appendLine("    %mtx = llvm.load %p_mtx : !llvm.ptr -> !llvm.ptr");
@@ -1578,7 +1580,7 @@ export class RuntimeEmitters {
     sb.appendLine("  }");
     sb.appendLine("");
 
-    sb.appendLine("  func.func @rts_chan_recv_f64(%chan: !llvm.ptr) -> f64 {");
+    sb.appendLine("  func.func private @rts_chan_recv_f64(%chan: !llvm.ptr) -> f64 {");
     sb.appendLine("    %c0 = llvm.mlir.constant(0 : i64) : i64");
     sb.appendLine("    %c1 = llvm.mlir.constant(1 : i64) : i64");
     sb.appendLine("    %p_mtx = llvm.getelementptr %chan[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(!llvm.ptr, !llvm.ptr, !llvm.ptr, !llvm.ptr, i64, i64, i64, i64)>");

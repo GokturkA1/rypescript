@@ -15,10 +15,11 @@ import { HeaderGenerator } from "./src/runtime/HeaderGenerator.ts";
 
 export function printHelp(): void {
   println("RypeScript Native Compiler (Stage 1)");
-  println("Kullanım: rypec <giris_dosyasi.ts> [-o <cikti>] [--target <triple>] [--format <format>] [-L <dir>] [-l <lib>] [--standalone] [--static] [--dynamic] [--dump-mlir] [--dump-llvm] [--jit] [--header [dosya]]");
+  println("Kullanım: rypec <giris_dosyasi.ts> [-o <cikti>] [-O0|-O1|-O2|-O3|-Os|-Oz] [--target <triple>] [--format <format>] [-L <dir>] [-l <lib>] [--standalone] [--static] [--dynamic] [--dump-mlir] [--dump-llvm] [--jit] [--header [dosya]]");
   println("");
   println("Seçenekler:");
   println("  -o <dosya>         Çıktı dosyasının adı (Varsayılan: app_native)");
+  println("  -O0..-O3,-Os,-Oz   Optimizasyon seviyesi (Varsayılan: -O0; MLIR/LLVM opt -O1+)");
   println("  -t, --target <tr.> Hedef mimari triple (ör: x86_64-pc-linux-gnu, x86_64-w64-windows-gnu, wasm32-unknown-unknown)");
   println("  -f, --format <fmt> Çıktı formatı (elf, so, node, coff, exe, dll, mingw, wasm, macho, dylib)");
   println("  -L <dizin>         Ek linker kütüphane arama dizini (-Ldir veya -L dir)");
@@ -56,6 +57,7 @@ export function main(args: string[]): i32 {
   let rawTarget: string = "";
   let rawFormat: string = "";
   let linkMode: string = "dynamic";
+  let optLevel: string = "O0";
   let dumpMLIR: boolean = false;
   let dumpLLVM: boolean = false;
   let isJIT: boolean = false;
@@ -88,6 +90,11 @@ export function main(args: string[]): i32 {
       dumpLLVM = true;
     } else if (arg === "--jit") {
       isJIT = true;
+    } else if (arg === "-O0" || arg === "-O1" || arg === "-O2" || arg === "-O3" || arg === "-Os" || arg === "-Oz") {
+      optLevel = arg.slice(1, arg.length);
+    } else if (arg.length >= 2 && arg.charCodeAt(0) === 45 && arg.charCodeAt(1) === 79) { // "-O*"
+      eprintln("Hata: Geçersiz optimizasyon seviyesi: " + arg + " (desteklenen: -O0, -O1, -O2, -O3, -Os, -Oz)");
+      return 1;
     } else if (arg === "--header") {
       genHeader = true;
       if (i + 1 < count && args[i + 1].length > 0 && args[i + 1].charCodeAt(0) !== 45) {
@@ -125,7 +132,7 @@ export function main(args: string[]): i32 {
 
   let targetInfo: TargetInfo = TargetManager.resolve(rawTarget, rawFormat, outputFile, isJIT, linkMode);
   println("[RTS] Giriş noktası: " + inputFile);
-  println("[RTS] Hedef Triplet: " + targetInfo.triple + " [Format: " + targetInfo.format + ", Linker: " + targetInfo.linkerFlavor + ", Mod: " + targetInfo.linkMode + "]");
+  println("[RTS] Hedef Triplet: " + targetInfo.triple + " [Format: " + targetInfo.format + ", Linker: " + targetInfo.linkerFlavor + ", Mod: " + targetInfo.linkMode + ", Opt: -" + optLevel + "]");
 
   let res: ResolveResult = ModuleResolver.resolve(inputFile);
   if (res.lastModule !== null) {
@@ -192,7 +199,7 @@ export function main(args: string[]): i32 {
   let lowerer = new ASTLowering(builder);
   let mlirSource: string = lowerer.lowerModules(res.firstModule);
   if (dumpMLIR) {
-    println("\n=== Üretilen MLIR ===\n" + mlirSource);
+    println("\n=== Üretilen MLIR (ham) ===\n" + mlirSource);
   }
 
   let nativeLibsList: ArgList = toArgNodeList(res.firstNativeLib);
@@ -204,7 +211,8 @@ export function main(args: string[]): i32 {
     extraLibDirs.head,
     extraLibs.head,
     dumpLLVM,
-    isJIT
+    isJIT,
+    optLevel
   );
   if (!ok) {
     return 1;

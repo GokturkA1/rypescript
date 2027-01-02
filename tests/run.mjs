@@ -14,18 +14,21 @@ const isWin32 = process.platform === "win32";
 function parseArgs(argv) {
   let stage = "0";
   let binOverride = null;
+  let optLevel = null;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === "--stage" && i + 1 < argv.length) {
       stage = argv[++i];
     } else if (a === "--bin" && i + 1 < argv.length) {
       binOverride = argv[++i];
+    } else if (a === "--opt" && i + 1 < argv.length) {
+      optLevel = argv[++i].replace(/^-/, "");
     }
   }
-  return { stage, binOverride };
+  return { stage, binOverride, optLevel };
 }
 
-const { stage, binOverride } = parseArgs(process.argv.slice(2));
+const { stage, binOverride, optLevel } = parseArgs(process.argv.slice(2));
 const isStage0 = !binOverride && stage === "0";
 
 function resolveCompilerBin() {
@@ -48,8 +51,8 @@ function resolveCompilerBin() {
 }
 
 const compilerBin = resolveCompilerBin();
-const label = binOverride ? `BIN` : `STAGE ${stage}`;
-const outDir = path.join(rootDir, "bin", `tests-s${binOverride ? "custom" : stage}`);
+const label = `${binOverride ? "BIN" : `STAGE ${stage}`}${optLevel ? ` -${optLevel}` : ""}`;
+const outDir = path.join(rootDir, "bin", `tests-s${binOverride ? "custom" : stage}${optLevel ? `-${optLevel}` : ""}`);
 fs.mkdirSync(outDir, { recursive: true });
 
 const runEnv = isWin32
@@ -63,14 +66,15 @@ const runEnv = isWin32
     };
 
 function compile(srcRel, outAbs, extraArgs = []) {
+  const optArgs = optLevel ? [`-${optLevel}`] : [];
   if (isStage0) {
-    execFileSync(process.execPath, ["index.js", srcRel, ...extraArgs, "-o", outAbs], {
+    execFileSync(process.execPath, ["index.js", srcRel, ...optArgs, ...extraArgs, "-o", outAbs], {
       cwd: rootDir,
       stdio: "pipe",
       env: runEnv,
     });
   } else {
-    execFileSync(compilerBin, [srcRel, ...extraArgs, "-o", outAbs], {
+    execFileSync(compilerBin, [srcRel, ...optArgs, ...extraArgs, "-o", outAbs], {
       cwd: rootDir,
       stdio: "pipe",
       env: runEnv,
