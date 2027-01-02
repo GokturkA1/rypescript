@@ -936,6 +936,7 @@ export class CallLowerer {
     let res = new SSAValue(ssa, retType);
     if (sig !== null) {
       if (sig.structRetName.length > 0) res.structName = sig.structRetName;
+      if (sig.resultValueStruct.length > 0) res.resultValueStruct = sig.resultValueStruct;
       if (sig.isRetString) res.isString = true;
       if (sig.isRetUnion) res.isUnion = true;
     }

@@ -91,13 +91,36 @@ export class DiagnosticReporter {
     return "";
   }
 
+  // oxc_parser AST ofsetleri UTF-16 kod birimi (ESTree) olarak döner; RypeScript stringleri ise UTF-8 bayttır.
   computeLineCol(filePath: string, offset: number): number {
     let src: string = this.getSource(filePath);
     if (src.length === 0 || offset <= 0) return 1;
     let line: number = 1;
-    let limit: number = offset < src.length ? offset : src.length;
-    for (let i: number = 0; i < limit; i++) {
-      if (src.charCodeAt(i) === 10) line = line + 1;
+    let u16Pos: number = 0;
+    let i: number = 0;
+    let len: number = src.length;
+    while (i < len && u16Pos < offset) {
+      let b: i32 = src.charCodeAt(i) as i32;
+      if (b === 10) {
+        line = line + 1;
+        i = i + 1;
+        u16Pos = u16Pos + 1;
+      } else if ((b & 0x80) === 0) {
+        i = i + 1;
+        u16Pos = u16Pos + 1;
+      } else if ((b & 0xE0) === 0xC0) {
+        i = i + 2;
+        u16Pos = u16Pos + 1;
+      } else if ((b & 0xF0) === 0xE0) {
+        i = i + 3;
+        u16Pos = u16Pos + 1;
+      } else if ((b & 0xF8) === 0xF0) {
+        i = i + 4;
+        u16Pos = u16Pos + 2; // UTF-16 surrogate pair
+      } else {
+        i = i + 1;
+        u16Pos = u16Pos + 1;
+      }
     }
     return line;
   }
@@ -106,10 +129,35 @@ export class DiagnosticReporter {
     let src: string = this.getSource(filePath);
     if (src.length === 0 || offset <= 0) return 1;
     let col: number = 1;
-    let limit: number = offset < src.length ? offset : src.length;
-    for (let i: number = 0; i < limit; i++) {
-      if (src.charCodeAt(i) === 10) col = 1;
-      else col = col + 1;
+    let u16Pos: number = 0;
+    let i: number = 0;
+    let len: number = src.length;
+    while (i < len && u16Pos < offset) {
+      let b: i32 = src.charCodeAt(i) as i32;
+      if (b === 10) {
+        col = 1;
+        i = i + 1;
+        u16Pos = u16Pos + 1;
+      } else if ((b & 0x80) === 0) {
+        col = col + 1;
+        i = i + 1;
+        u16Pos = u16Pos + 1;
+      } else if ((b & 0xE0) === 0xC0) {
+        col = col + 1;
+        i = i + 2;
+        u16Pos = u16Pos + 1;
+      } else if ((b & 0xF0) === 0xE0) {
+        col = col + 1;
+        i = i + 3;
+        u16Pos = u16Pos + 1;
+      } else if ((b & 0xF8) === 0xF0) {
+        col = col + 1;
+        i = i + 4;
+        u16Pos = u16Pos + 2; // UTF-16 surrogate pair
+      } else {
+        i = i + 1;
+        u16Pos = u16Pos + 1;
+      }
     }
     return col;
   }

@@ -111,7 +111,10 @@ export class ExpressionLowerer {
 
     if (expr.isLiteralNumber) {
       let n: number = expr.numVal;
-      let isInt: boolean = isSafeIntNumber(n);
+      let rawLit: string = expr.raw;
+      let isHexLit: boolean = rawLit.length >= 2 && rawLit.charCodeAt(0) === 48 && (rawLit.charCodeAt(1) === 120 || rawLit.charCodeAt(1) === 88);
+      let hasFloatSyntax: boolean = !isHexLit && (strContainsUtil(rawLit, ".") || strContainsUtil(rawLit, "e") || strContainsUtil(rawLit, "E"));
+      let isInt: boolean = !hasFloatSyntax && isSafeIntNumber(n);
       let litType: string = isInt ? "i32" : "f64";
       return this.builder.createConstant(n, litType);
     }
@@ -161,6 +164,7 @@ export class ExpressionLowerer {
       if (sym !== null) {
         let loaded = this.builder.load(new SSAValue(sym.ptr, "!llvm.ptr"), sym.type);
         loaded.structName = sym.structName;
+        loaded.resultValueStruct = sym.resultValueStruct;
         loaded.isArray = sym.isArray;
         loaded.isString = sym.isString;
         loaded.isArena = sym.isArena;
@@ -184,6 +188,7 @@ export class ExpressionLowerer {
         this.builder.emit(addr + " = llvm.mlir.addressof " + g.globalSym + " : !llvm.ptr");
         let loaded = this.builder.load(new SSAValue(addr, "!llvm.ptr"), g.type);
         loaded.structName = g.structName;
+        loaded.resultValueStruct = g.resultValueStruct;
         loaded.isArray = g.isArray;
         loaded.isString = g.isString;
         loaded.isArena = g.isArena;
@@ -457,7 +462,12 @@ export class ExpressionLowerer {
             let valPtr = this.builder.nextSSA();
             this.builder.emit(valPtr + " = llvm.getelementptr " + base.ssa + "[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i1, !llvm.ptr, !llvm.ptr)>");
             let loaded = this.builder.load(new SSAValue(valPtr, "!llvm.ptr"), "!llvm.ptr");
-            loaded.isString = true;
+            if (base.resultValueStruct.length > 0) {
+              loaded.structName = base.resultValueStruct;
+              loaded.isString = false;
+            } else {
+              loaded.isString = true;
+            }
             return loaded;
           }
           let errPtr = this.builder.nextSSA();

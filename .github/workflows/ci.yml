@@ -169,6 +169,24 @@ jobs:
             ./bin/rypec tests/std_test.ts --jit -O2
           fi
 
+      - name: Run Stage 1 debug info smoke test (-g -O0)
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ./bin/rypec.exe tests/std_modules_test.ts -g -O0 -o bin/tmp_dbg_smoke.exe
+            ./bin/tmp_dbg_smoke.exe
+            llvm-objdump -h bin/tmp_dbg_smoke.exe.o | grep -q '\.debug\$S'
+            echo "✓ Windows CodeView (.debug\$S) doğrulandı."
+            rm -f bin/tmp_dbg_smoke.exe bin/tmp_dbg_smoke.exe.o
+          else
+            ./bin/rypec tests/std_modules_test.ts -g -O0 -o bin/tmp_dbg_smoke
+            ./bin/tmp_dbg_smoke
+            OBJDUMP="$(command -v "llvm-objdump-${LLVM_VER}" || command -v llvm-objdump || command -v objdump)"
+            "$OBJDUMP" -h bin/tmp_dbg_smoke.o | grep -q '\.debug_info'
+            echo "✓ Linux DWARF (.debug_info) doğrulandı."
+            rm -f bin/tmp_dbg_smoke bin/tmp_dbg_smoke.o
+          fi
+
       - name: Upload Stage 1 & native artifacts
         uses: actions/upload-artifact@v4
         with:

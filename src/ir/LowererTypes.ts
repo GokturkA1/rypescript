@@ -517,6 +517,7 @@ export class LowererSymbol {
   ptr: string;
   type: string;
   structName: string;
+  resultValueStruct: string;
   isArray: boolean;
   isString: boolean;
   isArena: boolean;
@@ -534,6 +535,7 @@ export class LowererSymbol {
     this.ptr = ptr;
     this.type = type;
     this.structName = structName ? structName : "";
+    this.resultValueStruct = "";
     this.isArray = isArray ? true : false;
     this.isString = isString ? true : false;
     this.isArena = isArena ? true : false;
@@ -561,6 +563,7 @@ export class GlobalInfoNode {
   isChannel: boolean;
   isMap: boolean;
   structName: string;
+  resultValueStruct: string;
   initVal: i32;
   hasInitVal: boolean;
   floatInitVal: number;
@@ -580,6 +583,7 @@ export class GlobalInfoNode {
     this.isChannel = false;
     this.isMap = false;
     this.structName = structName ? structName : "";
+    this.resultValueStruct = "";
     this.initVal = initVal ? initVal : 0;
     this.hasInitVal = hasInitVal ? true : false;
     this.floatInitVal = floatInitVal ? floatInitVal : 0.0;
@@ -713,6 +717,7 @@ export class FunctionSignature {
   paramCount: number;
   retType: string;
   structRetName: string;
+  resultValueStruct: string;
   predicateTargetClass: string;
   isRetString: boolean;
   isRetUnion: boolean;
@@ -730,6 +735,7 @@ export class FunctionSignature {
     this.paramCount = 0;
     this.retType = retType;
     this.structRetName = structRetName ? structRetName : "";
+    this.resultValueStruct = "";
     this.predicateTargetClass = "";
     this.isRetString = false;
     this.isRetUnion = false;

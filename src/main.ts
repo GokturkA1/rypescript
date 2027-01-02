@@ -15,11 +15,12 @@ import { HeaderGenerator } from "./runtime/HeaderGenerator.ts";
 
 export function printHelp(): void {
   println("RypeScript Native Compiler (Stage 1)");
-  println("Kullanım: rypec <giris_dosyasi.ts> [-o <cikti>] [-O0|-O1|-O2|-O3|-Os|-Oz] [--target <triple>] [--format <format>] [-L <dir>] [-l <lib>] [--standalone] [--static] [--dynamic] [--dump-mlir] [--dump-llvm] [--jit] [--header [dosya]]");
+  println("Kullanım: rypec <giris_dosyasi.ts> [-o <cikti>] [-O0|-O1|-O2|-O3|-Os|-Oz] [-g|--debug] [--target <triple>] [--format <format>] [-L <dir>] [-l <lib>] [--standalone] [--static] [--dynamic] [--dump-mlir] [--dump-llvm] [--jit] [--header [dosya]]");
   println("");
   println("Seçenekler:");
   println("  -o <dosya>         Çıktı dosyasının adı (Varsayılan: app_native)");
   println("  -O0..-O3,-Os,-Oz   Optimizasyon seviyesi (Varsayılan: -O0; MLIR/LLVM opt -O1+)");
+  println("  -g, --debug        Kaynak satır debug bilgisi üret (Linux DWARF / Windows CodeView)");
   println("  -t, --target <tr.> Hedef mimari triple (ör: x86_64-pc-linux-gnu, x86_64-w64-windows-gnu, wasm32-unknown-unknown)");
   println("  -f, --format <fmt> Çıktı formatı (elf, so, node, coff, exe, dll, mingw, wasm, macho, dylib)");
   println("  -L <dizin>         Ek linker kütüphane arama dizini (-Ldir veya -L dir)");
@@ -58,6 +59,7 @@ export function main(args: string[]): i32 {
   let rawFormat: string = "";
   let linkMode: string = "dynamic";
   let optLevel: string = "O0";
+  let debugInfo: boolean = false;
   let dumpMLIR: boolean = false;
   let dumpLLVM: boolean = false;
   let isJIT: boolean = false;
@@ -90,6 +92,8 @@ export function main(args: string[]): i32 {
       dumpLLVM = true;
     } else if (arg === "--jit") {
       isJIT = true;
+    } else if (arg === "-g" || arg === "--debug") {
+      debugInfo = true;
     } else if (arg === "-O0" || arg === "-O1" || arg === "-O2" || arg === "-O3" || arg === "-Os" || arg === "-Oz") {
       optLevel = arg.slice(1, arg.length);
     } else if (arg.length >= 2 && arg.charCodeAt(0) === 45 && arg.charCodeAt(1) === 79) { // "-O*"
@@ -182,6 +186,7 @@ export function main(args: string[]): i32 {
   }
 
   let builder = new MLIRBuilder(targetInfo);
+  builder.debugEnabled = debugInfo;
   // Harici C başlık prototiplerini (LP64/LLP64 duyarlı) MLIR'a ekle
   let hdrNode = res.firstHeader;
   while (hdrNode !== null) {
@@ -197,6 +202,19 @@ export function main(args: string[]): i32 {
     hdrNode = hdrNode.next;
   }
   let lowerer = new ASTLowering(builder);
+  if (debugInfo) {
+    let dbgMod = res.firstModule;
+    while (dbgMod !== null) {
+      if (File.exists(dbgMod.filePath)) {
+        let srcRes = File.readText(dbgMod.filePath);
+        if (srcRes.ok) {
+          reporter.registerSource(dbgMod.filePath, srcRes.value);
+        }
+      }
+      dbgMod = dbgMod.next;
+    }
+    lowerer.debugReporter = reporter;
+  }
   let mlirSource: string = lowerer.lowerModules(res.firstModule);
   if (dumpMLIR) {
     println("\n=== Üretilen MLIR (ham) ===\n" + mlirSource);
@@ -213,7 +231,8 @@ export function main(args: string[]): i32 {
     dumpLLVM,
     isJIT,
     optLevel,
-    inputFile
+    inputFile,
+    debugInfo
   );
   if (!ok) {
     return 1;

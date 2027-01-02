@@ -82,6 +82,10 @@ export declare function LLVMIsDeclaration(fn: pointer): i32;
 export declare function LLVMGetEnumAttributeKindForName(name: pointer, sLen: i64): i32;
 export declare function LLVMCreateEnumAttribute(ctx: pointer, kindId: i32, val: i64): pointer;
 export declare function LLVMAddAttributeAtIndex(fn: pointer, idx: i32, attr: pointer): void;
+export declare function LLVMAddModuleFlag(mod: pointer, behavior: i32, key: pointer, keyLen: i64, val: pointer): void;
+export declare function LLVMInt32TypeInContext(ctx: pointer): pointer;
+export declare function LLVMConstInt(intTy: pointer, n: i64, signExtend: i32): pointer;
+export declare function LLVMValueAsMetadata(val: pointer): pointer;
 
 export declare function link_elf(argc: i32, argv: pointer): boolean;
 export declare function link_coff(argc: i32, argv: pointer): boolean;
@@ -236,7 +240,8 @@ export class CompilerEngine {
     dumpLLVM: boolean,
     isJIT: boolean,
     optLevel: string,
-    inputFile: string
+    inputFile: string,
+    debugInfo: boolean
   ): boolean {
     let effectiveOpt: string = optLevel.length > 0 ? optLevel : "O0";
     if (effectiveOpt !== "O0" && effectiveOpt !== "O1" && effectiveOpt !== "O2" && effectiveOpt !== "O3" && effectiveOpt !== "Os" && effectiveOpt !== "Oz") {
@@ -292,7 +297,8 @@ export class CompilerEngine {
     let pm: pointer = mlirPassManagerCreate(ctx);
     let opPm: pointer = mlirPassManagerGetAsOpPassManager(pm);
 
-    let pipeline: string = mlirOptPrefix + "convert-vector-to-llvm,convert-math-to-llvm,convert-scf-to-cf,convert-cf-to-llvm,convert-arith-to-llvm,convert-func-to-llvm,reconcile-unrealized-casts";
+    let debugSuffix: string = debugInfo ? ",ensure-debug-info-scope-on-llvm-func" : "";
+    let pipeline: string = mlirOptPrefix + "convert-vector-to-llvm,convert-math-to-llvm,convert-scf-to-cf,convert-cf-to-llvm,convert-arith-to-llvm,convert-func-to-llvm,reconcile-unrealized-casts" + debugSuffix;
     let pipeRes: i32 = 0;
     if (hostWin) {
       let pipeRef: pointer = makeMlirStringRef(pipeline);
@@ -417,6 +423,20 @@ export class CompilerEngine {
 
     if (isJIT) {
       LLVMSetTarget(llvmMod, tripleStr as pointer);
+    }
+
+    if (debugInfo) {
+      let i32Ty: pointer = LLVMInt32TypeInContext(llvmCtx);
+      // LLVMModuleFlagBehaviorWarning = 1
+      if (targetInfo.isWindows) {
+        let cvKey: string = "CodeView";
+        let cvVal: pointer = LLVMValueAsMetadata(LLVMConstInt(i32Ty, 1, 0));
+        LLVMAddModuleFlag(llvmMod, 1, cvKey as pointer, 8, cvVal);
+      } else {
+        let dwKey: string = "Dwarf Version";
+        let dwVal: pointer = LLVMValueAsMetadata(LLVMConstInt(i32Ty, 4, 0));
+        LLVMAddModuleFlag(llvmMod, 1, dwKey as pointer, 13, dwVal);
+      }
     }
 
     if (llvmPassPipeline.length > 0) {

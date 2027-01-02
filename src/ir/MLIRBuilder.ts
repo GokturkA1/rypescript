@@ -13,6 +13,7 @@ export class SSAValue {
   isString: boolean;
   isArray: boolean;
   structName: string;
+  resultValueStruct: string;
   isArena: boolean;
   isPool: boolean;
   isFixedBuffer: boolean;
@@ -33,6 +34,7 @@ export class SSAValue {
     this.isString = false;
     this.isArray = false;
     this.structName = "";
+    this.resultValueStruct = "";
     this.isArena = false;
     this.isPool = false;
     this.isFixedBuffer = false;
@@ -140,6 +142,15 @@ function formatFloatStr(val: number): string {
   return s + ".0";
 }
 
+function startsWithAt(s: string, pos: number, prefix: string): boolean {
+  let pLen: number = prefix.length;
+  if (pos + pLen > s.length) return false;
+  for (let i: number = 0; i < pLen; i++) {
+    if (s.charCodeAt(pos + i) !== prefix.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
 function getIntBitWidth(t: string): number {
   if (t === "i64") return 64;
   if (t === "i32") return 32;
@@ -165,6 +176,13 @@ export class MLIRBuilder {
   globalStringsTail: GlobalStringNode;
   globalVarsHead: GlobalVarNode;
   globalVarsTail: GlobalVarNode;
+  debugEnabled: boolean;
+  locFile: string;
+  locLine: i32;
+  locCol: i32;
+  funcLocFile: string;
+  funcLocLine: i32;
+  funcLocCol: i32;
 
   constructor(targetInfo: TargetInfo) {
     this.targetInfo = targetInfo;
@@ -181,6 +199,52 @@ export class MLIRBuilder {
     this.globalStringsTail = null;
     this.globalVarsHead = null;
     this.globalVarsTail = null;
+    this.debugEnabled = false;
+    this.locFile = "";
+    this.locLine = 0;
+    this.locCol = 0;
+    this.funcLocFile = "";
+    this.funcLocLine = 0;
+    this.funcLocCol = 0;
+  }
+
+  setDebugLoc(file: string, line: i32, col: i32): void {
+    if (!this.debugEnabled) return;
+    this.locFile = file;
+    this.locLine = line;
+    this.locCol = col > 0 ? col : 1;
+  }
+
+  saveFuncDebugLoc(): void {
+    if (!this.debugEnabled) return;
+    this.funcLocFile = this.locFile;
+    this.funcLocLine = this.locLine;
+    this.funcLocCol = this.locCol;
+  }
+
+  formatLoc(file: string, line: i32, col: i32): string {
+    if (!this.debugEnabled || file.length === 0 || line <= 0) return "";
+    let esc: string = this.escapeMlirLocPath(file);
+    let l: i64 = line as i64;
+    let c: i64 = (col > 0 ? col : 1) as i64;
+    return ' loc("' + esc + '":' + l + ":" + c + ")";
+  }
+
+  shouldAttachLoc(line: string): boolean {
+    if (!this.debugEnabled || !this.inFunction) return false;
+    let len: number = line.length;
+    if (len === 0) return false;
+    let i: number = 0;
+    while (i < len && line.charCodeAt(i) === 32) i = i + 1;
+    if (i >= len) return false;
+    let c0: number = line.charCodeAt(i);
+    if (c0 === 94 || c0 === 125 || c0 === 47) return false; // '^', '}', '/'
+    let lastCh: number = line.charCodeAt(len - 1);
+    if (lastCh === 123 || lastCh === 58) return false; // '{', ':'
+    if (startsWithAt(line, i, "func.func") || startsWithAt(line, i, "llvm.func") || startsWithAt(line, i, "llvm.mlir.global")) {
+      return false;
+    }
+    return true;
   }
 
   registerGlobal(sym: string, type: string, initVal?: i32): void {
@@ -226,6 +290,7 @@ export class MLIRBuilder {
   beginFunction(headerLine: string): void {
     this.inFunction = true;
     this.funcHeaderLine = headerLine;
+    this.saveFuncDebugLoc();
     this.funcAllocaSb = new StringBuilder(256);
     this.funcBodySb = new StringBuilder(1024);
     this.indent = this.indent + 2;
@@ -247,7 +312,8 @@ export class MLIRBuilder {
     if (this.funcBodySb !== null && this.funcBodySb.length > 0) {
       this.sb.append(this.funcBodySb.toString());
     }
-    this.sb.appendLine(pad + "}");
+    let fLoc: string = this.formatLoc(this.funcLocFile, this.funcLocLine, this.funcLocCol);
+    this.sb.appendLine(pad + "}" + fLoc);
     this.sb.appendLine("");
     if (this.funcAllocaSb !== null) {
       this.funcAllocaSb.dispose();
@@ -258,6 +324,9 @@ export class MLIRBuilder {
       this.funcBodySb = null;
     }
     this.funcHeaderLine = "";
+    this.funcLocFile = "";
+    this.funcLocLine = 0;
+    this.funcLocCol = 0;
     this.inFunction = false;
   }
 
@@ -268,7 +337,12 @@ export class MLIRBuilder {
       target.append(" ");
       i = i + 1;
     }
-    target.appendLine(line);
+    if (this.shouldAttachLoc(line)) {
+      let locStr: string = this.formatLoc(this.locFile, this.locLine, this.locCol);
+      target.appendLine(line + locStr);
+    } else {
+      target.appendLine(line);
+    }
   }
 
   emitRaw(line: string): void {
@@ -450,8 +524,9 @@ export class MLIRBuilder {
     let oneSSA: string = this.nextSSA();
     let ptr: string = this.nextSSA();
     if (this.inFunction && this.funcAllocaSb !== null) {
-      this.funcAllocaSb.appendLine("    " + oneSSA + " = arith.constant 1 : i32");
-      this.funcAllocaSb.appendLine("    " + ptr + " = llvm.alloca " + oneSSA + " x " + type + " : (i32) -> !llvm.ptr");
+      let fLoc: string = this.formatLoc(this.funcLocFile, this.funcLocLine, this.funcLocCol);
+      this.funcAllocaSb.appendLine("    " + oneSSA + " = arith.constant 1 : i32" + fLoc);
+      this.funcAllocaSb.appendLine("    " + ptr + " = llvm.alloca " + oneSSA + " x " + type + " : (i32) -> !llvm.ptr" + fLoc);
     } else {
       this.emit(oneSSA + " = arith.constant 1 : i32");
       this.emit(ptr + " = llvm.alloca " + oneSSA + " x " + type + " : (i32) -> !llvm.ptr");
@@ -884,6 +959,25 @@ export class MLIRBuilder {
     }
 
     return new SSAValue(ssa, "i1");
+  }
+
+  escapeMlirLocPath(text: string): string {
+    let resSb = new StringBuilder(text.length + 16);
+    let len: number = text.length;
+    for (let i: number = 0; i < len; i++) {
+      let c: number = text.charCodeAt(i);
+      if (c === 92) { // '\' -> '/'
+        resSb.appendChar(47);
+      } else if (c === 34) { // '"' -> '\"'
+        resSb.appendChar(92);
+        resSb.appendChar(34);
+      } else if (c !== 0) {
+        resSb.appendChar(c);
+      }
+    }
+    let out: string = resSb.toString();
+    resSb.dispose();
+    return out;
   }
 
   escapeMlirString(text: string): string {

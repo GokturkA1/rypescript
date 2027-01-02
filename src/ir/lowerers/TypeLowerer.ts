@@ -165,6 +165,30 @@ export class TypeLowerer {
     return "";
   }
 
+  extractResultValueStruct(typeNode: ASTNode): string {
+    if (typeNode === null) return "";
+    if (typeNode.type === "TSTypeAnnotation" && typeNode.typeAnnotation !== null) {
+      return this.extractResultValueStruct(typeNode.typeAnnotation);
+    }
+    if (typeNode.type === "TSTypeReference") {
+      let name: string = typeNode.name;
+      if (name.length === 0 && typeNode.typeName !== null) {
+        name = typeNode.typeName.name;
+      }
+      if (name === "Result") {
+        let tArgs = typeNode.get("typeArguments");
+        if (tArgs === null) tArgs = typeNode.get("typeParameters");
+        if (tArgs !== null) {
+          let params = tArgs.get("params");
+          if (params !== null && params.size() > 0) {
+            return this.getStructName(params.at(0));
+          }
+        }
+      }
+    }
+    return "";
+  }
+
   isArrayType(typeNode: ASTNode): boolean {
     if (typeNode === null) return false;
     if (typeNode.type === "TSTypeAnnotation" && typeNode.typeAnnotation !== null) {

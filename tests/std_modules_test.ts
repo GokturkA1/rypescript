@@ -4,7 +4,7 @@
 import { console, exit } from "std/io";
 import { PI, E, abs, min, max, clamp, floor, ceil, round, trunc, sqrt, pow, isNaN, isFinite } from "std:math";
 import { equals, contains, indexOf, startsWith, endsWith, trim, trimStart, trimEnd, slice, toUpperCase, toLowerCase, replace, utf8Length, repeat } from "std:string";
-import { File, FileHandle } from "std:fs";
+import { File } from "std:fs";
 import { Path, isAbsolute, basename, dirname, extname, normalize, join } from "std/path";
 import { get, has, getOr } from "std:env";
 import { nowUnixMs, nowUnixSec, monotonicMs, sleepMs } from "std:time";
@@ -37,12 +37,13 @@ export function main(args: string[]): i32 {
   assert(trunc(-3.9) === -3.0, "trunc negatif");
   assert(sqrt(81.0) === 9.0, "sqrt");
   assert(pow(2.0, 10.0) === 1024.0, "pow");
-  let fZero: f64 = 0.0;
-  let fOne: f64 = 1.0;
-  assert(isNaN(fZero / fZero), "isNaN(NaN)");
+  assert(isNaN(0.0 / 0.0), "isNaN(NaN)");
   assert(!isNaN(1.0), "!isNaN(1.0)");
   assert(isFinite(123.45), "isFinite(123.45)");
-  assert(!isFinite(fOne / fZero), "!isFinite(Inf)");
+  assert(!isFinite(1.0 / 0.0), "!isFinite(Inf)");
+  let hexVal: i32 = 0xFE;
+  assert((hexVal & 0xE0) === 0xE0, "hex literal i32 bitwise 0xE0");
+  assert((0xF0 & 0xE0) === 0xE0, "hex literal bitwise 0xF0 & 0xE0");
   console.log("  ✓ std:math geçti");
 
   // 2. std:string
@@ -104,7 +105,7 @@ export function main(args: string[]): i32 {
   {
     let openRes = File.open(tmpFile, "rb");
     assert(openRes.ok, "File.open ok");
-    using fh: FileHandle = openRes.value;
+    using fh = openRes.value;
     assert(fh.isOpen(), "FileHandle isOpen");
     assert(fh.size() === 10, "FileHandle size");
     let allRes = fh.readAll();

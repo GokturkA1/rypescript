@@ -127,6 +127,7 @@ export class StatementLowerer {
 
   lowerStatement(stmt: ASTNode): void {
     if (stmt === null || this.builder.hasTerminated) return;
+    this.ctx.setNodeLoc(stmt);
 
     let t: string = stmt.type;
 
@@ -227,6 +228,10 @@ export class StatementLowerer {
         if (this.ctx.currentNamespacePrefix.length > 0 && this.ctx.globals.has(this.ctx.currentNamespacePrefix + "_" + name)) {
           gName = this.ctx.currentNamespacePrefix + "_" + name;
         }
+        let resValStruct: string = "";
+        if (initVal !== null && initVal.resultValueStruct.length > 0) {
+          resValStruct = initVal.resultValueStruct;
+        }
         let g = this.ctx.isTopLevelMain ? this.ctx.globals.get(gName) : null;
         if (g !== null && this.ctx.symbolTable.get(name) === null) {
           if (initVal !== null) {
@@ -235,6 +240,7 @@ export class StatementLowerer {
             let coerced = this.builder.coerceType(initVal, g.type);
             this.builder.store(new SSAValue(addr, "!llvm.ptr"), coerced);
             if (structName.length > 0) g.structName = structName;
+            if (resValStruct.length > 0) g.resultValueStruct = resValStruct;
             if (isArray) g.isArray = true;
             if (isString) g.isString = true;
             if (isArena) g.isArena = true;
@@ -247,6 +253,10 @@ export class StatementLowerer {
         } else {
           let slot = this.builder.allocateStack(typeStr);
           this.ctx.symbolTable.set(name, slot.ptr, typeStr, structName, isArray, isString, isArena, isPool, isFixedBuffer, isChannel, isUnion, isMap, isUnsigned);
+          if (resValStruct.length > 0) {
+            let savedSym = this.ctx.symbolTable.get(name);
+            if (savedSym !== null) savedSym.resultValueStruct = resValStruct;
+          }
           if (initVal !== null) {
             let coerced = this.builder.coerceType(initVal, typeStr);
             this.builder.store(slot, coerced);

@@ -15,6 +15,7 @@ import {
 import { TypeLowerer } from "./lowerers/TypeLowerer.ts";
 import { LambdaLifter } from "../frontend/LambdaLifter.ts";
 import { Monomorphizer, TypeSubstMap } from "../frontend/Monomorphizer.ts";
+import { DiagnosticReporter } from "../diagnostics.ts";
 
 export class UsingEntry {
   ptrSSA: string;
@@ -72,6 +73,8 @@ export class LowererContext {
   isTopLevelMain: boolean;
   firstSpawnRunner: SpawnRunnerInfo;
   scopeTop: ScopeFrame;
+  debugReporter: DiagnosticReporter;
+  currentFilePath: string;
 
   constructor(builder: MLIRBuilder) {
     this.builder = builder;
@@ -91,6 +94,20 @@ export class LowererContext {
     this.isTopLevelMain = false;
     this.firstSpawnRunner = null;
     this.scopeTop = null;
+    this.debugReporter = null;
+    this.currentFilePath = "";
+  }
+
+  setNodeLoc(node: ASTNode): void {
+    if (!this.builder.debugEnabled || this.debugReporter === null || node === null || this.currentFilePath.length === 0) {
+      return;
+    }
+    let startNode = node.get("start");
+    if (startNode === null) return;
+    let offset: number = startNode.asNumber();
+    let line: i32 = this.debugReporter.computeLineCol(this.currentFilePath, offset) as i32;
+    let col: i32 = this.debugReporter.computeCol(this.currentFilePath, offset) as i32;
+    this.builder.setDebugLoc(this.currentFilePath, line, col);
   }
 
   enterScope(): void {

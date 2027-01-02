@@ -703,6 +703,7 @@ export class ASTLowering extends LowererContext {
       let retStruct = this.typeLowerer.getStructName(declNode.returnType);
       let sig = this.funcRegistry.register(effectiveName, retType, retStruct);
       if (sig !== null) {
+        sig.resultValueStruct = this.typeLowerer.extractResultValueStruct(declNode.returnType);
         sig.isRetString = this.typeLowerer.isStringType(declNode.returnType);
         sig.isRetUnion = this.typeLowerer.isUnionType(declNode.returnType);
         let rtInner = declNode.returnType;
@@ -878,6 +879,9 @@ export class ASTLowering extends LowererContext {
           let retStruct = isCtor ? "" : this.typeLowerer.getStructName(fnExpr !== null ? fnExpr.returnType : null);
           let sig = this.funcRegistry.register(fnName, retType, retStruct);
           if (sig !== null) {
+            if (!isCtor && fnExpr !== null) {
+              sig.resultValueStruct = this.typeLowerer.extractResultValueStruct(fnExpr.returnType);
+            }
             sig.isAbstract = isAbstract;
             sig.isStatic = isStatic;
             sig.isRetString = !isCtor && this.typeLowerer.isStringType(fnExpr !== null ? fnExpr.returnType : null);
@@ -1017,6 +1021,7 @@ export class ASTLowering extends LowererContext {
           }
         }
 
+        this.setNodeLoc(declNode);
         this.builder.beginFunction(header);
         this.symbolTable.clear();
         this.scopeTop = null;
@@ -1104,6 +1109,7 @@ export class ASTLowering extends LowererContext {
             let header: string = "func.func @" + fnName + "(" + paramDefs + ")";
             if (retType !== "none") header = header + " -> " + retType;
 
+            this.setNodeLoc(elem);
             this.builder.beginFunction(header);
             this.symbolTable.clear();
             this.scopeTop = null;
@@ -1279,6 +1285,7 @@ export class ASTLowering extends LowererContext {
     // (Lambda düğümleri emitLiftedLambdas bitene kadar geçerli kalsın diye doc2'leri sakla)
     currMod = firstModule;
     while (currMod !== null) {
+      this.currentFilePath = currMod.filePath;
       let jsonStr = currMod.astJson;
       if (jsonStr !== null && jsonStr.length > 0) {
         let doc2 = new ASTDoc(jsonStr);
@@ -1326,6 +1333,15 @@ export class ASTLowering extends LowererContext {
     this.builder.registerGlobal("@rts_process_argc", "i32", 0);
     this.builder.registerGlobal("@rts_process_argv", "!llvm.ptr", 0);
 
+    let entryMod = firstModule;
+    while (entryMod !== null) {
+      if (entryMod.isEntry) break;
+      entryMod = entryMod.next;
+    }
+    if (entryMod !== null) {
+      this.currentFilePath = entryMod.filePath;
+      this.builder.setDebugLoc(entryMod.filePath, 1, 1);
+    }
     this.builder.beginFunction(mainHeader);
     this.currentFunctionRetType = "i32";
     this.currentClassName = "";
@@ -1391,6 +1407,7 @@ export class ASTLowering extends LowererContext {
     this.isTopLevelMain = true;
     currMod = firstModule;
     while (currMod !== null) {
+      this.currentFilePath = currMod.filePath;
       let jsonStr = currMod.astJson;
       if (jsonStr !== null && jsonStr.length > 0) {
         let doc3 = new ASTDoc(jsonStr);
