@@ -212,7 +212,8 @@ export function main(args: string[]): i32 {
     extraLibs.head,
     dumpLLVM,
     isJIT,
-    optLevel
+    optLevel,
+    inputFile
   );
   if (!ok) {
     return 1;

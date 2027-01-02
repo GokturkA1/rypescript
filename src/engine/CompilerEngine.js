@@ -182,12 +182,21 @@ const { functions: llvm } = dlopen(libLLVM, {
 
   // MCJIT ExecutionEngine API
   LLVMLinkInMCJIT: { arguments: [], return: "void" },
+  LLVMLoadLibraryPermanently: { arguments: ["pointer"], return: "int32" },
+  LLVMGetNamedFunction: { arguments: ["pointer", "pointer"], return: "pointer" },
+  LLVMSetValueName2: { arguments: ["pointer", "pointer", "uint64"], return: "void" },
+  LLVMSetTarget: { arguments: ["pointer", "pointer"], return: "void" },
+  LLVMCountParams: { arguments: ["pointer"], return: "uint32" },
   LLVMCreateMCJITCompilerForModule: {
     arguments: ["pointer", "pointer", "pointer", "uint64", "pointer"],
     return: "int32",
   },
   LLVMFindFunction: { arguments: ["pointer", "pointer", "pointer"], return: "int32" },
   LLVMRunFunction: { arguments: ["pointer", "pointer", "uint32", "pointer"], return: "pointer" },
+  LLVMRunFunctionAsMain: {
+    arguments: ["pointer", "pointer", "uint32", "pointer", "pointer"],
+    return: "int32",
+  },
   LLVMGenericValueToInt: { arguments: ["pointer", "int32"], return: "uint64" },
   LLVMDisposeGenericValue: { arguments: ["pointer"], return: "void" },
   LLVMDisposeExecutionEngine: { arguments: ["pointer"], return: "void" },
@@ -553,6 +562,27 @@ export class CompilerEngine {
 
       // 1. JIT ÇALIŞTIRMA MODU (Sıfır Dosya, Doğrudan Bellekte Yürütme)
       if (options.jit) {
+        const jitTripleBuf = Buffer.from(targetInfo.tripleWithNull, "utf8");
+        llvm.LLVMSetTarget(llvmMod, jitTripleBuf);
+
+        if (isWin32) {
+          // Windows MCJIT'te UCRT/Win32/winpthread sembollerini süreç içine yükle
+          llvm.LLVMLoadLibraryPermanently(null);
+          for (const dll of ["ucrtbase.dll", "msvcrt.dll", "kernel32.dll", "libwinpthread-1.dll"]) {
+            llvm.LLVMLoadLibraryPermanently(Buffer.from(dll + "\0", "utf8"));
+          }
+          // Windows UCRT DLL'leri POSIX write/read yerine _write/_read export eder
+          for (const [fromName, toName] of [["write", "_write"], ["read", "_read"]]) {
+            const fn = llvm.LLVMGetNamedFunction(llvmMod, Buffer.from(fromName + "\0", "utf8"));
+            if (fn && fn !== 0n && llvm.LLVMIsDeclaration(fn)) {
+              const toBuf = Buffer.from(toName, "utf8");
+              llvm.LLVMSetValueName2(fn, toBuf, BigInt(toBuf.length));
+            }
+          }
+        } else {
+          llvm.LLVMLoadLibraryPermanently(null);
+        }
+
         if (llvmPassPipeline) {
           const jitTm = createTargetMachine();
           try {
@@ -586,9 +616,26 @@ export class CompilerEngine {
         }
 
         const fnVal = fnOut.readBigUInt64LE(0);
-        const retGeneric = llvm.LLVMRunFunction(ee, fnVal, 0, null);
-        const exitCode = llvm.LLVMGenericValueToInt(retGeneric, 1);
-        llvm.LLVMDisposeGenericValue(retGeneric);
+        const paramCount = llvm.LLVMCountParams(fnVal);
+        let exitCode = 0;
+
+        if (paramCount === 0) {
+          const retGeneric = llvm.LLVMRunFunction(ee, fnVal, 0, null);
+          if (retGeneric && retGeneric !== 0n) {
+            exitCode = Number(llvm.LLVMGenericValueToInt(retGeneric, 1));
+            llvm.LLVMDisposeGenericValue(retGeneric);
+          }
+        } else {
+          const argv0Str = options.inputFile || outputFile || "rypescript-jit";
+          const argv0Buf = Buffer.from(argv0Str + "\0", "utf8");
+          const argvBuf = Buffer.alloc(16); // [argv0, NULL]
+          argvBuf.writeBigUInt64LE(getRawPointer(argv0Buf), 0);
+          argvBuf.writeBigUInt64LE(0n, 8);
+          const envpBuf = Buffer.alloc(8); // [NULL]
+          envpBuf.writeBigUInt64LE(0n, 0);
+          exitCode = llvm.LLVMRunFunctionAsMain(ee, fnVal, 1, argvBuf, envpBuf);
+        }
+
         console.log(`\n[JIT] Çalışma başarıyla tamamlandı (Exit Code: ${exitCode})`);
         return;
       }

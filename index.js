@@ -129,7 +129,7 @@ if (dumpMLIR) {
 }
 
 // 3. Backend Motoru: MLIR -> LLVM -> Native Executable / Cross Binary / JIT
-CompilerEngine.compile(mlirModule, outputFile, { dumpLLVM, jit: isJIT, targetInfo, nativeLibs, extraLibDirs, extraLibs, linkMode, optLevel });
+CompilerEngine.compile(mlirModule, outputFile, { dumpLLVM, jit: isJIT, targetInfo, nativeLibs, extraLibDirs, extraLibs, linkMode, optLevel, inputFile });
 if (!isJIT) {
   console.log(`✓ Başarılı: ./${outputFile} [Format: ${targetInfo.format}, Hedef: ${targetInfo.triple}]`);
 

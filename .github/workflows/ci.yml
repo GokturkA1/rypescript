@@ -148,6 +148,11 @@ jobs:
       - name: Run Stage 0 test suite at -O2 (33 scenarios)
         run: node tests/run.mjs --stage 0 --opt O2
 
+      - name: Run Stage 0 JIT smoke tests (-O2)
+        run: |
+          node index.js tests/decorators_test.ts --jit -O2
+          node index.js tests/std_test.ts --jit -O2
+
       - name: Build Stage 1 (Stage 0 -> Stage 1)
         run: node scripts/bootstrap.mjs --skip-tests
 
@@ -156,6 +161,16 @@ jobs:
 
       - name: Run Stage 1 test suite at -O3 (33 scenarios)
         run: node tests/run.mjs --stage 1 --opt O3
+
+      - name: Run Stage 1 JIT smoke tests (-O2)
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            ./bin/rypec.exe tests/decorators_test.ts --jit -O2
+            ./bin/rypec.exe tests/std_test.ts --jit -O2
+          else
+            ./bin/rypec tests/decorators_test.ts --jit -O2
+            ./bin/rypec tests/std_test.ts --jit -O2
+          fi
 
       - name: Upload Stage 1 & native artifacts
         uses: actions/upload-artifact@v4

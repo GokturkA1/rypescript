@@ -57,9 +57,15 @@ export declare function LLVMTargetMachineEmitToFile(tm: pointer, module: pointer
 
 // MCJIT
 export declare function LLVMLinkInMCJIT(): void;
+export declare function LLVMLoadLibraryPermanently(filename: pointer): i32;
+export declare function LLVMGetNamedFunction(mod: pointer, name: pointer): pointer;
+export declare function LLVMSetValueName2(val: pointer, name: pointer, nameLen: i64): void;
+export declare function LLVMSetTarget(mod: pointer, triple: pointer): void;
+export declare function LLVMCountParams(fn: pointer): i32;
 export declare function LLVMCreateMCJITCompilerForModule(outEE: pointer, mod: pointer, options: pointer, sizeOfOptions: i64, outError: pointer): i32;
 export declare function LLVMFindFunction(ee: pointer, name: pointer, outFn: pointer): i32;
 export declare function LLVMRunFunction(ee: pointer, fn: pointer, numArgs: i32, args: pointer): pointer;
+export declare function LLVMRunFunctionAsMain(ee: pointer, fn: pointer, argc: i32, argv: pointer, envp: pointer): i32;
 export declare function LLVMGenericValueToInt(genVal: pointer, isSigned: i32): i64;
 export declare function LLVMDisposeGenericValue(genVal: pointer): void;
 export declare function LLVMDisposeExecutionEngine(ee: pointer): void;
@@ -229,7 +235,8 @@ export class CompilerEngine {
     extraLibsHead: ArgNode,
     dumpLLVM: boolean,
     isJIT: boolean,
-    optLevel: string
+    optLevel: string,
+    inputFile: string
   ): boolean {
     let effectiveOpt: string = optLevel.length > 0 ? optLevel : "O0";
     if (effectiveOpt !== "O0" && effectiveOpt !== "O1" && effectiveOpt !== "O2" && effectiveOpt !== "O3" && effectiveOpt !== "Os" && effectiveOpt !== "Oz") {
@@ -408,6 +415,10 @@ export class CompilerEngine {
       return false;
     }
 
+    if (isJIT) {
+      LLVMSetTarget(llvmMod, tripleStr as pointer);
+    }
+
     if (llvmPassPipeline.length > 0) {
       println("     LLVM New Pass Manager: " + llvmPassPipeline);
       if (!runLlvmPassesOnModule(llvmMod, llvmCtx, tm, effectiveOpt, llvmPassPipeline)) {
@@ -426,6 +437,31 @@ export class CompilerEngine {
     }
 
     if (isJIT) {
+      LLVMLoadLibraryPermanently(null);
+      if (hostWin) {
+        let ucrtName: string = "ucrtbase.dll";
+        let msvcrtName: string = "msvcrt.dll";
+        let k32Name: string = "kernel32.dll";
+        let wpName: string = "libwinpthread-1.dll";
+        LLVMLoadLibraryPermanently(ucrtName as pointer);
+        LLVMLoadLibraryPermanently(msvcrtName as pointer);
+        LLVMLoadLibraryPermanently(k32Name as pointer);
+        LLVMLoadLibraryPermanently(wpName as pointer);
+        // Windows UCRT DLL'leri POSIX write/read yerine _write/_read export eder
+        let wFrom: string = "write";
+        let wTo: string = "_write";
+        let wFn: pointer = LLVMGetNamedFunction(llvmMod, wFrom as pointer);
+        if (wFn !== null && LLVMIsDeclaration(wFn) !== 0) {
+          LLVMSetValueName2(wFn, wTo as pointer, 6);
+        }
+        let rFrom: string = "read";
+        let rTo: string = "_read";
+        let rFn: pointer = LLVMGetNamedFunction(llvmMod, rFrom as pointer);
+        if (rFn !== null && LLVMIsDeclaration(rFn) !== 0) {
+          LLVMSetValueName2(rFn, rTo as pointer, 5);
+        }
+      }
+
       LLVMDisposeTargetMachine(tm);
       println("  -> [5/5] [MCJIT] Doğrudan bellek içi yürütme başlatılıyor...");
       LLVMLinkInMCJIT();
@@ -476,12 +512,30 @@ export class CompilerEngine {
       let jitOk: boolean = false;
       if (findStatus === 0) {
         let mainFn: pointer = read_ptr(fnMem, 0);
-        let retVal: pointer = LLVMRunFunction(ee, mainFn, 0, null);
-        if (retVal !== null) {
-          let exitCode: i64 = LLVMGenericValueToInt(retVal, 1);
-          LLVMDisposeGenericValue(retVal);
-          println("  -> [MCJIT] Çıkış kodu: " + exitCode);
+        let paramCount: i32 = LLVMCountParams(mainFn);
+        let exitCode: i64 = 0;
+        if (paramCount === 0) {
+          let retVal: pointer = LLVMRunFunction(ee, mainFn, 0, null);
+          if (retVal !== null) {
+            exitCode = LLVMGenericValueToInt(retVal, 1);
+            LLVMDisposeGenericValue(retVal);
+          }
+        } else {
+          let argv0: string = inputFile.length > 0 ? inputFile : (outputFile.length > 0 ? outputFile : "rypescript-jit");
+          let argvMem: pointer = malloc(16);
+          let envpMem: pointer = malloc(8);
+          if (argvMem !== null && envpMem !== null) {
+            write_ptr(argvMem, 0, argv0 as pointer);
+            write_ptr(argvMem, 2, null);
+            write_ptr(envpMem, 0, null);
+            exitCode = LLVMRunFunctionAsMain(ee, mainFn, 1, argvMem, envpMem) as i64;
+          } else {
+            eprintln("[Engine] JIT argv/envp belleği ayrılamadı!");
+          }
+          if (argvMem !== null) free(argvMem);
+          if (envpMem !== null) free(envpMem);
         }
+        println("  -> [MCJIT] Çıkış kodu: " + exitCode);
         jitOk = true;
       } else {
         eprintln("[Engine] MCJIT içinde @main bulunamadı!");
