@@ -31,6 +31,7 @@
     "build:bridge": "node scripts/build-bridge.mjs",
     "build:oxc": "node scripts/build-oxc.mjs",
     "build:mlir-win": "node scripts/build-mlir-c-win.mjs",
+    "build:node-win": "node scripts/build-node-lib-win.mjs",
     "check:cycles": "node scripts/check-cycles.mjs",
     "test:s1": "node tests/run.mjs --stage 1",
     "test:s2": "node tests/run.mjs --stage 2",

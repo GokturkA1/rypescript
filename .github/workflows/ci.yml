@@ -137,6 +137,10 @@ jobs:
         if: runner.os == 'Windows'
         run: npm run build:mlir-win
 
+      - name: Build/verify libnode.a (Windows)
+        if: runner.os == 'Windows'
+        run: npm run build:node-win
+
       - name: Fetch pinned bootstrap seed (0.1.2)
         run: npm run fetch:seed
 
