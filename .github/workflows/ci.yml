@@ -133,13 +133,13 @@ jobs:
       - name: Build Stage 1 (Seed 0.1.2 -> Stage 1)
         run: node scripts/bootstrap.mjs --skip-tests
 
-      - name: Run Stage 1 test suite (33 scenarios)
+      - name: Run Stage 1 test suite (38 scenarios)
         run: npm run test:s1
 
-      - name: Run Stage 1 test suite at -O2 (33 scenarios)
+      - name: Run Stage 1 test suite at -O2 (38 scenarios)
         run: node tests/run.mjs --stage 1 --opt O2
 
-      - name: Run Stage 1 test suite at -O3 (33 scenarios)
+      - name: Run Stage 1 test suite at -O3 (38 scenarios)
         run: node tests/run.mjs --stage 1 --opt O3
 
       - name: Run Stage 1 JIT smoke tests (-O2)

@@ -1,6 +1,6 @@
 {
   "name": "rypescript",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Self-hosting TypeScript-to-native compiler powered by oxc-parser, MLIR, LLVM, and LLD",
   "type": "module",
   "license": "GPL-3.0-only",
