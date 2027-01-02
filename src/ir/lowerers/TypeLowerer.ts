@@ -255,11 +255,10 @@ export class TypeLowerer {
     return false;
   }
 
-  // Tagged Union kutulama: !llvm.struct<(i32, i64)> (16 bayt heap)
+  // Tagged Union kutulama: rype.union_box ile !llvm.ptr (16 bayt !llvm.struct<(i32, i64)>)
   // tag: 0 = null, 1 = i64/int, 2 = f64, 3 = string, 4 = bool, 5 = ptr
   boxIntoUnion(builder: MLIRBuilder, val: SSAValue): SSAValue {
-    let slot = builder.allocateHeap(16);
-    let tag: number = 0;
+    let tag: i64 = 0;
     let payloadSSA: string = "";
     let payloadType: string = "i64";
 
@@ -273,23 +272,19 @@ export class TypeLowerer {
       payloadType = "!llvm.ptr";
     } else if (val.type === "i1") {
       tag = 4;
-      let ext = builder.nextSSA();
-      builder.emit(ext + " = arith.extui " + val.ssa + " : i1 to i64");
-      payloadSSA = ext;
+      payloadSSA = val.ssa;
+      payloadType = "i1";
     } else if (val.type === "i32" || val.type === "i16" || val.type === "i8") {
       tag = 1;
-      let ext = builder.nextSSA();
-      builder.emit(ext + " = arith.extui " + val.ssa + " : " + val.type + " to i64");
-      payloadSSA = ext;
+      payloadSSA = val.ssa;
+      payloadType = val.type;
     } else if (val.type === "i64") {
       tag = 1;
       payloadSSA = val.ssa;
     } else if (val.type === "f32") {
       tag = 2;
-      let ext = builder.nextSSA();
-      builder.emit(ext + " = arith.extf " + val.ssa + " : f32 to f64");
-      payloadSSA = ext;
-      payloadType = "f64";
+      payloadSSA = val.ssa;
+      payloadType = "f32";
     } else if (val.type === "f64") {
       tag = 2;
       payloadSSA = val.ssa;
@@ -300,15 +295,10 @@ export class TypeLowerer {
       payloadType = "!llvm.ptr";
     }
 
-    let tagConst = builder.createConstant(tag, "i32");
-    let tagPtr = builder.nextSSA();
-    builder.emit(tagPtr + " = llvm.getelementptr " + slot.ptr + "[0, 0] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>");
-    builder.store(new SSAValue(tagPtr, "!llvm.ptr"), tagConst);
-
-    let payPtr = builder.nextSSA();
-    builder.emit(payPtr + " = llvm.getelementptr " + slot.ptr + "[0, 1] : (!llvm.ptr) -> !llvm.ptr, !llvm.struct<(i32, i64)>");
-    builder.store(new SSAValue(payPtr, "!llvm.ptr"), new SSAValue(payloadSSA, payloadType));
-
+    let uSSA: string = builder.nextSSA();
+    builder.emit(uSSA + ' = "rype.union_box"(' + payloadSSA + ') {tag = ' + tag + ' : i32} : (' + payloadType + ') -> !llvm.ptr');
+    let slot = new SSAValue(uSSA, "!llvm.ptr");
+    slot.ptr = uSSA;
     slot.isUnion = true;
     return slot;
   }

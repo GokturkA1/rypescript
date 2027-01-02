@@ -91,25 +91,8 @@ jobs:
             echo "RYPESCRIPT_LLVM_LIB=$LLVM_SO" >> "$GITHUB_ENV"
             ln -sf "$LLVM_SO" "${GITHUB_WORKSPACE}/bin/libLLVM-${VER}.so"
           fi
-          MLIR_SO=""
-          for cand in $(find "$LLVM_LIBDIR" /usr/lib/x86_64-linux-gnu /usr/lib -maxdepth 2 \( -name 'libMLIR-C.so*' -o -name 'libMLIR.so*' \) 2>/dev/null | sort -V); do
-            if nm -D "$cand" 2>/dev/null | grep -q ' mlirContextCreate$'; then
-              MLIR_SO="$cand"
-              break
-            fi
-          done
-          if [ -z "$MLIR_SO" ]; then
-            echo "Hazır libMLIR-C.so/libMLIR.so bulunamadı; ${LLVM_LIBDIR}/libMLIR*.a arşivlerinden bin/libMLIR-C.so üretiliyor..."
-            MLIR_SO="${GITHUB_WORKSPACE}/bin/libMLIR-C.so"
-            "clang++-${VER}" -O2 -shared -fPIC -fuse-ld=lld -o "$MLIR_SO" \
-              -Wl,--whole-archive "$LLVM_LIBDIR"/libMLIRCAPI*.a -Wl,--no-whole-archive \
-              -Wl,--start-group "$LLVM_LIBDIR"/libMLIR*.a -Wl,--end-group \
-              "-L${LLVM_LIBDIR}" "-lLLVM-${VER}" -lpthread -ldl -lm -Wl,-rpath,"${LLVM_LIBDIR}"
-            nm -D "$MLIR_SO" | grep -q ' mlirContextCreate$'
-          else
-            ln -sf "$MLIR_SO" "${GITHUB_WORKSPACE}/bin/libMLIR-C.so"
-          fi
-          echo "RYPESCRIPT_MLIR_LIB=$MLIR_SO" >> "$GITHUB_ENV"
+          node scripts/build-mlir-c-linux.mjs
+          echo "RYPESCRIPT_MLIR_LIB=${GITHUB_WORKSPACE}/bin/libMLIR-C.so" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=${GITHUB_WORKSPACE}/bin:${LLVM_LIBDIR}" >> "$GITHUB_ENV"
 
       - name: Cache Cargo & oxc-parser target

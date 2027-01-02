@@ -96,12 +96,28 @@ export class ExpressionLowerer {
       let val = this.lowerExpression(inner);
       let targetType: string = this.ctx.typeLowerer.resolveType(expr.typeAnnotation);
       let targetStruct: string = this.ctx.typeLowerer.getStructName(expr.typeAnnotation);
+      let targetIsStr: boolean = this.ctx.typeLowerer.isStringType(expr.typeAnnotation);
+      let targetIsUnion: boolean = this.ctx.typeLowerer.isUnionType(expr.typeAnnotation);
+      if (val.isUnion && val.type === "!llvm.ptr" && !targetIsUnion && targetType.length > 0 && targetType !== "none") {
+        let expTag: i64 = 5;
+        if (targetIsStr) expTag = 3;
+        else if (targetType === "i1") expTag = 4;
+        else if (targetType === "i8" || targetType === "i16" || targetType === "i32" || targetType === "i64") expTag = 1;
+        else if (targetType === "f32" || targetType === "f64") expTag = 2;
+        let uSrc: string = val.ssa.length > 0 ? val.ssa : val.ptr;
+        let unboxSSA: string = this.builder.nextSSA();
+        this.builder.emit(unboxSSA + ' = "rype.union_unbox"(' + uSrc + ') {expected_tag = ' + expTag + ' : i32} : (!llvm.ptr) -> ' + targetType);
+        let unboxed = new SSAValue(unboxSSA, targetType);
+        if (targetStruct.length > 0) unboxed.structName = targetStruct;
+        if (targetIsStr) unboxed.isString = true;
+        return unboxed;
+      }
       let outVal = val;
       if (targetType.length > 0 && targetType !== "none" && targetType !== val.type) {
         outVal = this.builder.coerceType(val, targetType);
       }
       if (targetStruct.length > 0) outVal.structName = targetStruct;
-      if (this.ctx.typeLowerer.isStringType(expr.typeAnnotation)) outVal.isString = true;
+      if (targetIsStr) outVal.isString = true;
       return outVal;
     }
 

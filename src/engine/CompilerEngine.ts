@@ -9,6 +9,8 @@ export declare function mlirContextCreate(): pointer;
 export declare function mlirContextEnableMultithreading(context: pointer, enable: i32): void;
 export declare function mlirDialectRegistryCreate(): pointer;
 export declare function mlirRegisterAllDialects(registry: pointer): void;
+export declare function mlirRegisterRypeDialect(registry: pointer): void;
+export declare function mlirRegisterRypePasses(): void;
 export declare function mlirContextAppendDialectRegistry(context: pointer, registry: pointer): void;
 export declare function mlirDialectRegistryDestroy(registry: pointer): void;
 export declare function mlirContextLoadAllAvailableDialects(context: pointer): void;
@@ -134,18 +136,18 @@ function disposeErrorOut(errMem: pointer): void {
 
 function getMlirOptPrefix(optLevel: string): string {
   if (optLevel === "O1") {
-    return "func.func(sccp,canonicalize,cse,loop-invariant-code-motion),symbol-dce,";
+    return "rype-devirtualize,rype-escape-analysis,convert-rype-to-llvm,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),symbol-dce,";
   }
   if (optLevel === "O2") {
-    return "inline,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),symbol-dce,";
+    return "rype-devirtualize,rype-escape-analysis,convert-rype-to-llvm,inline,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),symbol-dce,";
   }
   if (optLevel === "O3") {
-    return "inline,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),inline,func.func(canonicalize,cse),symbol-dce,";
+    return "rype-devirtualize,rype-escape-analysis,convert-rype-to-llvm,inline,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),inline,func.func(canonicalize,cse),symbol-dce,";
   }
   if (optLevel === "Os" || optLevel === "Oz") {
-    return "inline,func.func(sccp,canonicalize,cse),symbol-dce,";
+    return "rype-devirtualize,rype-escape-analysis,convert-rype-to-llvm,inline,func.func(sccp,canonicalize,cse),symbol-dce,";
   }
-  return "";
+  return "convert-rype-to-llvm,";
 }
 
 function getLlvmCodeGenOptLevel(optLevel: string): i32 {
@@ -255,6 +257,7 @@ export class CompilerEngine {
 
     println("  -> [1/6] MLIR ve LLVM motoru başlatılıyor (Opt: -" + effectiveOpt + ")...");
     mlirRegisterAllPasses();
+    mlirRegisterRypePasses();
 
     let ctx: pointer = mlirContextCreate();
     if (ctx === null) {
@@ -267,6 +270,7 @@ export class CompilerEngine {
 
     let reg: pointer = mlirDialectRegistryCreate();
     mlirRegisterAllDialects(reg);
+    mlirRegisterRypeDialect(reg);
     mlirContextAppendDialectRegistry(ctx, reg);
     mlirDialectRegistryDestroy(reg);
     mlirContextLoadAllAvailableDialects(ctx);

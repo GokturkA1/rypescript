@@ -113,11 +113,18 @@ export class MemoryLowerer {
     }
 
     if (classInfo !== null) {
-      let byteSize: number = classInfo.estimateByteSize();
-      let slot = this.builder.allocateHeap(byteSize);
-      // Slot 0: dynamic dispatch typeId
-      let typeIdConst = this.builder.createConstant(classInfo.typeId, "i32");
-      this.builder.store(slot, typeIdConst);
+      let byteSize: i64 = classInfo.estimateByteSize() as i64;
+      if (byteSize < 8) byteSize = 8;
+      let typeIdI64: i64 = classInfo.typeId as i64;
+      let ptr: string = this.builder.nextSSA();
+      let escCls: string = this.builder.escapeMlirLocPath(resolvedClassName);
+      this.builder.emit(
+        ptr + ' = "rype.new"() {byte_size = ' + byteSize + ' : i64, type_id = ' + typeIdI64 + ' : i32, class_name = "' + escCls + '"} : () -> !llvm.ptr'
+      );
+      let slot = new SSAValue(ptr, "!llvm.ptr");
+      slot.ptr = ptr;
+      slot.isRef = true;
+      slot.isHeap = true;
 
       let ctorName = resolvedClassName + "_constructor";
       let ctorSig = this.ctx.funcRegistry.get(ctorName);

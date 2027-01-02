@@ -11,10 +11,14 @@ if (process.platform !== "win32") {
 const forceRebuild = process.argv.includes("--force");
 const rootDir = process.cwd();
 const binDir = path.join(rootDir, "bin");
+const dialectDir = path.join(rootDir, "native", "dialect");
+const objDir = path.join(binDir, "rype-dialect-objs");
 fs.mkdirSync(binDir, { recursive: true });
+fs.mkdirSync(objDir, { recursive: true });
 
 const msysRoot = (process.env.MSYS2_UCRT64_ROOT || "C:\\msys64\\ucrt64").replace(/\//g, "\\");
 const msysBin = path.join(msysRoot, "bin");
+const msysInclude = path.join(msysRoot, "include");
 const msysLib = path.join(msysRoot, "lib");
 const clangxx = path.join(msysBin, "clang++.exe");
 const dlltool = path.join(msysBin, "llvm-dlltool.exe");
@@ -45,6 +49,8 @@ const REQUIRED_EXPORTS = [
   "mlirRegisterAllDialects",
   "mlirRegisterAllLLVMTranslations",
   "mlirRegisterAllPasses",
+  "mlirRegisterRypeDialect",
+  "mlirRegisterRypePasses",
   "mlirTranslateModuleToLLVMIR",
 ];
 
@@ -67,6 +73,17 @@ function hasAllRequired(exportSet) {
   return REQUIRED_EXPORTS.every((sym) => exportSet.has(sym));
 }
 
+function getLatestMtime(dir) {
+  if (!fs.existsSync(dir)) return 0;
+  let max = 0;
+  for (const f of fs.readdirSync(dir)) {
+    const full = path.join(dir, f);
+    const st = fs.statSync(full);
+    if (st.mtimeMs > max) max = st.mtimeMs;
+  }
+  return max;
+}
+
 function writeImportLib(outImp) {
   const defPath = path.join(binDir, "libMLIR-C.def");
   const defContent = [
@@ -85,39 +102,46 @@ function writeImportLib(outImp) {
 
 const outDll = path.join(binDir, "libMLIR-C.dll");
 const outImp = path.join(binDir, "libMLIR-C.dll.a");
-const msysDll = path.join(msysBin, "libMLIR-C.dll");
-const msysImp = path.join(msysLib, "libMLIR-C.dll.a");
+const dialectFiles = fs.readdirSync(dialectDir).filter((f) => f.endsWith(".cpp")).sort();
+const latestDialectMtime = getLatestMtime(dialectDir);
 
-// 1. MSYS2 UCRT64 libMLIR-C.dll tüm gerekli sembolleri dışa aktarıyorsa doğrudan kullan
-const msysExports = getExportSet(msysDll);
-if (!forceRebuild && hasAllRequired(msysExports)) {
-  console.log(`[build-mlir-c-win] MSYS2 ${msysDll} tüm gerekli sembolleri içeriyor (${msysExports.size} export).`);
-  if (fs.existsSync(msysImp)) {
-    fs.copyFileSync(msysImp, outImp);
-  } else {
-    const defPath = writeImportLib(outImp);
-    fs.unlinkSync(defPath);
+// 1. Yerel bin/libMLIR-C.dll tüm 26 sembolü (rype.* dahil) içeriyor ve kaynaklardan güncelse tekrar bağlama
+if (!forceRebuild && fs.existsSync(outDll) && fs.statSync(outDll).mtimeMs >= latestDialectMtime) {
+  const existingExports = getExportSet(outDll);
+  if (hasAllRequired(existingExports)) {
+    if (!fs.existsSync(outImp)) {
+      const defPath = writeImportLib(outImp);
+      fs.unlinkSync(defPath);
+    }
+    console.log(`✓ [build-mlir-c-win] Mevcut ${outDll} (${fs.statSync(outDll).size} B) tüm ${REQUIRED_EXPORTS.length} sembolü içeriyor (güncel).`);
+    process.exit(0);
   }
-  fs.copyFileSync(msysDll, outDll);
-  console.log(`✓ [build-mlir-c-win] ${outDll} ve ${outImp} hazır.`);
-  process.exit(0);
 }
 
-// 2. Zaten yerel olarak üretilmiş geçerli bin/libMLIR-C.dll varsa tekrar bağlama
-if (!forceRebuild && hasAllRequired(getExportSet(outDll))) {
-  if (!fs.existsSync(outImp)) {
-    const defPath = writeImportLib(outImp);
-    fs.unlinkSync(defPath);
-  }
-  console.log(`✓ [build-mlir-c-win] Mevcut ${outDll} (${fs.statSync(outDll).size} B) tüm ${REQUIRED_EXPORTS.length} sembolü içeriyor.`);
-  process.exit(0);
+// 2. native/dialect/*.cpp kaynaklarını derle
+console.log(`[build-mlir-c-win] native/dialect (${dialectFiles.length} dosya) derleniyor...`);
+const dialectObjs = [];
+for (const file of dialectFiles) {
+  const srcPath = path.join(dialectDir, file);
+  const objPath = path.join(objDir, file.replace(/\.cpp$/, ".o"));
+  execFileSync(
+    clangxx,
+    [
+      "-std=c++17",
+      "-O2",
+      "-fno-rtti",
+      "-fno-exceptions",
+      `-I${msysInclude}`,
+      `-I${dialectDir}`,
+      "-c", srcPath,
+      "-o", objPath,
+    ],
+    { stdio: "inherit", env }
+  );
+  dialectObjs.push(objPath.replace(/\\/g, "/"));
 }
 
-// 3. MSYS2 libMLIR-C.dll paketleme hatası (eksik export tablosu): UCRT64 libMLIR*.a arşivlerinden üret
-console.log(
-  `[build-mlir-c-win] MSYS2 libMLIR-C.dll eksik export içeriyor (${msysExports.size} export bulundu, ${REQUIRED_EXPORTS.length} gerekli). UCRT64 libMLIR*.a arşivlerinden derleniyor...`
-);
-
+// 3. UCRT64 libMLIR*.a + rype dialect nesneleri -> tek bin/libMLIR-C.dll (tek MLIR/TypeID örneği)
 let llvmImp = null;
 const llvmMatches = fs.readdirSync(msysLib)
   .filter((f) => /^libLLVM(-\d+)?\.dll\.a$/i.test(f))
@@ -153,6 +177,7 @@ fs.writeFileSync(
 );
 
 const rspLines = [
+  ...dialectObjs,
   "-Wl,--start-group",
   ...mlirArchives,
   "-Wl,--end-group",

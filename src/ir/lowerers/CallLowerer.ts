@@ -927,6 +927,40 @@ export class CallLowerer {
       retType = "none";
     }
 
+    let vcallIdx: number = -1;
+    if (isInstanceMethod && !isIndirectClosure && argIdx >= 1 && !(sig !== null && sig.hasRest)) {
+      let fLen: number = funcName.length;
+      for (let vi: number = 1; vi <= fLen - 8; vi++) {
+        if (funcName.slice(vi, vi + 7) === "_vcall_") {
+          vcallIdx = vi;
+          break;
+        }
+      }
+    }
+
+    if (vcallIdx > 0) {
+      let vCls: string = this.builder.escapeMlirLocPath(funcName.slice(0, vcallIdx));
+      let vMethod: string = this.builder.escapeMlirLocPath(funcName.slice(vcallIdx + 7, funcName.length));
+      let vRouter: string = this.builder.escapeMlirLocPath(funcName);
+      if (retType === "none") {
+        this.builder.emit('"rype.vcall"(' + argStr + ') {class_name = "' + vCls + '", method_name = "' + vMethod + '", router_name = "' + vRouter + '"} : (' + typeStr + ') -> ()');
+        return new SSAValue("", "none");
+      }
+      let vssa: string = this.builder.nextSSA();
+      this.builder.emit(vssa + ' = "rype.vcall"(' + argStr + ') {class_name = "' + vCls + '", method_name = "' + vMethod + '", router_name = "' + vRouter + '"} : (' + typeStr + ') -> ' + retType);
+      let vres = new SSAValue(vssa, retType);
+      if (sig !== null) {
+        if (sig.structRetName.length > 0) vres.structName = sig.structRetName;
+        if (sig.resultValueStruct.length > 0) vres.resultValueStruct = sig.resultValueStruct;
+        if (sig.isRetString) vres.isString = true;
+        if (sig.isRetUnion) vres.isUnion = true;
+      }
+      if (retType === "!llvm.ptr" && vres.structName.length === 0 && !vres.isUnion) {
+        vres.isString = true;
+      }
+      return vres;
+    }
+
     if (retType === "none") {
       this.builder.emit("func.call @" + funcName + "(" + argStr + ") : (" + typeStr + ") -> ()");
       return new SSAValue("", "none");
