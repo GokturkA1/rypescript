@@ -1,18 +1,18 @@
 {
-  "version": "0.1.2",
+  "version": "0.2.0",
   "repository": "GokturkA1/rypescript",
   "checksumsAsset": "SHA256SUMS.txt",
   "platforms": {
     "linux-x64": {
-      "asset": "rypescript-0.1.2-linux-x86_64.tar.gz",
-      "sha256": "f86df8df2b7907c412cdb36375221f8d14c861a121f1b3db1c125c04b57f916a",
-      "dir": "rypescript-0.1.2-linux-x86_64",
+      "asset": "rypescript-0.2.0-linux-x86_64.tar.gz",
+      "sha256": "b1d6211247752e0b49b5d2d737646e8b846606686d937ca621cfba207bfe8228",
+      "dir": "rypescript-0.2.0-linux-x86_64",
       "binary": "rypec"
     },
     "win32-x64": {
-      "asset": "rypescript-0.1.2-windows-x86_64.zip",
-      "sha256": "d891b19c9f6d9ca7022af4726988e95409e7c8edc269c1fd322e5f6f586f7d54",
-      "dir": "rypescript-0.1.2-windows-x86_64",
+      "asset": "rypescript-0.2.0-windows-x86_64.zip",
+      "sha256": "1ba4210728d38f988a09c000572dad259d6a543433bb21723813f403c0c70391",
+      "dir": "rypescript-0.2.0-windows-x86_64",
       "binary": "rypec.exe"
     }
   }

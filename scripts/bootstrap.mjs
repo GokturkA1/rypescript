@@ -1,5 +1,5 @@
 // scripts/bootstrap.mjs
-// Saf self-hosting bootstrap: Seed (0.1.2) -> Stage 1 -> Stage 2 -> Stage 3
+// Saf self-hosting bootstrap: Seed (0.2.0) -> Stage 1 -> Stage 2 -> Stage 3
 // Sabit nokta garantisi: S1 == S2 == S3 (saf MLIR SHA-256) ve S2.o == S3.o (SHA-256).
 
 import { execFileSync } from "node:child_process";

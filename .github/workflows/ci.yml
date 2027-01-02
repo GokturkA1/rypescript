@@ -124,13 +124,13 @@ jobs:
         if: runner.os == 'Windows'
         run: npm run build:node-win
 
-      - name: Fetch pinned bootstrap seed (0.1.2)
+      - name: Fetch pinned bootstrap seed (0.2.0)
         run: npm run fetch:seed
 
       - name: Static check (import cycles)
         run: npm run check:cycles
 
-      - name: Build Stage 1 (Seed 0.1.2 -> Stage 1)
+      - name: Build Stage 1 (Seed 0.2.0 -> Stage 1)
         run: node scripts/bootstrap.mjs --skip-tests
 
       - name: Run Stage 1 test suite (38 scenarios)

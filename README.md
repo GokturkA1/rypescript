@@ -4,7 +4,7 @@ RypeScript, TypeScript sözlüksel yapısını temel alarak statik tipli sistem 
 
 Bu proje bir Proof of Concept (PoC) ve kişisel hobi çalışmasıdır. Endüstriyel üretim ortamları için tasarlanmamıştır; ticari, kararlılık veya güvenlik garantisi sunmaz.
 
-> **Arşivlenmiş Stage 0 (JS / `node:ffi`):** Eski JavaScript referans derleyicisi `0.1.2` sürümüyle birlikte kalıcı olarak **`legacy/stage0-js`** dalında arşivlenmiştir. `main` dalı yalnızca saf self-hosting RypeScript derleyicisini barındırır ve sabitlenmiş `0.1.2` Release ikilisi (`bootstrap.json`) üzerinden bootstrap edilir.
+> **Arşivlenmiş Stage 0 (JS / `node:ffi`):** Eski JavaScript referans derleyicisi `0.1.2` sürümüyle birlikte kalıcı olarak **`legacy/stage0-js`** dalında arşivlenmiştir. `main` dalı yalnızca saf self-hosting RypeScript derleyicisini barındırır ve sabitlenmiş `0.2.0` Release ikilisi (`bootstrap.json`) üzerinden bootstrap edilir.
 
 ---
 
@@ -41,9 +41,9 @@ rypescript/
 
 ## 3. Staged Bootstrapping Kuralı
 
-Derleyici kendi kaynak kodunu (`src/`) sabitlenmiş **`0.1.2`** seed ikilisi (`bootstrap.json`) ile derler:
+Derleyici kendi kaynak kodunu (`src/`) sabitlenmiş **`0.2.0`** seed ikilisi (`bootstrap.json`) ile derler:
 - **`src/`** içinde yalnızca sabitlenmiş seed derleyicisinin desteklediği dil özellikleri kullanılabilir (yeni bir dil özelliği eklendiğinde önce derleyici onu derleyecek yeteneği kazanıp yeni bir release'le seed olarak sabitlenir, ardından `src/` içinde kullanılır).
-- `npm run bootstrap`, **`Seed (0.1.2) → Stage 1 → Stage 2 → Stage 3`** zincirini çalıştırır ve **`S1 == S2 == S3` saf MLIR SHA-256** ile **`S2.o == S3.o` SHA-256** sabit nokta eşitliğini doğrular.
+- `npm run bootstrap`, **`Seed (0.2.0) → Stage 1 → Stage 2 → Stage 3`** zincirini çalıştırır ve **`S1 == S2 == S3` saf MLIR SHA-256** ile **`S2.o == S3.o` SHA-256** sabit nokta eşitliğini doğrular.
 - Seed ikilisi `bin/seed/` altında kendi native kütüphaneleriyle izole tutulur; derlenen yeni `Stage 1/2/3` her zaman taze üretilmiş `bin/` native kütüphanelerine bağlanır.
 
 ---
@@ -65,7 +65,7 @@ Ortam değişkeni override'ları: `RYPESCRIPT_SEED`, `RYPESCRIPT_MLIR_LIB`, `RYP
 npm run build:oxc        # Linux: bin/liboxc_parser.{so,a} | Windows: bin/oxc_parser.dll + .dll.a
 npm run build:bridge     # Linux: bin/librypescript_bridge.so | Windows: bin/rypescript_bridge.dll + .dll.a
 npm run build:mlir-win   # Yalnızca Windows: MSYS2 libMLIR-C.dll doğrulama / fallback derleme
-npm run fetch:seed       # Sabitlenmiş 0.1.2 seed ikilisini bin/seed/ altına indirir (SHA-256 doğrular)
+npm run fetch:seed       # Sabitlenmiş 0.2.0 seed ikilisini bin/seed/ altına indirir (SHA-256 doğrular)
 npm run check:cycles     # src/ + std/ import grafiğinde 0 döngü kontrolü
 npm run bootstrap        # Seed -> Stage 1 -> Stage 2 -> Stage 3 + sabit nokta + 33'lü testler
 ```
