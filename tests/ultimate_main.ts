@@ -1,7 +1,7 @@
 // playground/ultimate_main.ts
 import { SystemHeader, Permission, LogLevel, ComponentMeta, Payload, Transformer } from "./ultimate_types.ts";
 import { Resource, FileResource, ArenaBuffer, mirror } from "./ultimate_models.ts";
-import { console } from "../src/std/io.ts";
+import { console } from "../std/io.ts";
 
 // --- COMPILER PRAGMAS & DECORATORS ---
 @inline

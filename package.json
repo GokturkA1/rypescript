@@ -1,14 +1,12 @@
 {
   "name": "rypescript",
   "version": "0.1.2",
-  "description": "TypeScript-to-native compiler powered by oxc-parser, MLIR, LLVM, and LLD",
-  "main": "index.js",
+  "description": "Self-hosting TypeScript-to-native compiler powered by oxc-parser, MLIR, LLVM, and LLD",
   "type": "module",
   "license": "GPL-3.0-only",
   "private": false,
   "engines": {
-    "node": ">=26.0.0",
-    "npm": ">=6.0.0"
+    "node": ">=26.0.0"
   },
   "repository": {
     "type": "git",
@@ -25,23 +23,19 @@
     "mlir",
     "llvm",
     "lld",
-    "native"
+    "native",
+    "self-hosting"
   ],
   "scripts": {
+    "fetch:seed": "node scripts/fetch-seed.mjs",
     "build:bridge": "node scripts/build-bridge.mjs",
     "build:oxc": "node scripts/build-oxc.mjs",
     "build:mlir-win": "node scripts/build-mlir-c-win.mjs",
     "check:cycles": "node scripts/check-cycles.mjs",
-    "check:std-parity": "node scripts/check-std-parity.mjs",
-    "test:s0": "node tests/run.mjs --stage 0",
     "test:s1": "node tests/run.mjs --stage 1",
     "test:s2": "node tests/run.mjs --stage 2",
-    "test": "npm run check:cycles && npm run check:std-parity && npm run test:s0",
+    "test": "npm run check:cycles && npm run test:s1",
     "bootstrap": "node scripts/bootstrap.mjs",
     "bench": "node scripts/bench.mjs"
-  },
-  "dependencies": {
-    "@oxc-parser/wasm": "^0.60.0",
-    "oxc-parser": "^0.151.0"
   }
 }

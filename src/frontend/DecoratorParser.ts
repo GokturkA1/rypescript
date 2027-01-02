@@ -2,7 +2,7 @@
 // Top-level function ve interface decorator'larını satır/ofset düzenini bozmadan
 // maskeleyen ve dinamik bağlı liste olarak toplayan katman.
 
-import { StringBuilder } from "../std/stringbuilder.ts";
+import { StringBuilder } from "../../std/stringbuilder.ts";
 
 export class DecoratorInfo {
   name: string;

@@ -1,7 +1,7 @@
 // stage1/src/ir/MLIRBuilder.ts
 // Entry-block alloca hoisting, bilimsel gösterim float, shift maskeleme ve güvenli fptosi destekli MLIR üretici.
 
-import { StringBuilder } from "../std/stringbuilder.ts";
+import { StringBuilder } from "../../std/stringbuilder.ts";
 import { TargetInfo } from "../engine/TargetManager.ts";
 import { RuntimeEmitters } from "../runtime/RuntimeEmitters.ts";
 

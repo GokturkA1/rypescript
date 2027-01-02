@@ -1,7 +1,7 @@
 // benchmarks/loop_arith.ts
 // Sayısal döngü, döngü-değişmezi (LICM), CSE ve fonksiyon inlining benchmark'ı.
 
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 @inline
 function mix(x: number, k: number): number {

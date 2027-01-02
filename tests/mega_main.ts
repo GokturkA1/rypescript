@@ -1,7 +1,7 @@
 // mega_main.ts - Tüm Özellikleri Sınayan Büyük Test
 import { Priority, HttpCode, ServerState, EntityID, EntityHeader, FlexibleData, NumberTransformer } from "./mega_types.ts";
 import { Entity, Warrior, Storage, mirror } from "./mega_models.ts";
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 // --- YARDIMCI FONKSİYONLAR ---
 

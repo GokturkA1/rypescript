@@ -1,6 +1,6 @@
 // scripts/bench.mjs
 // RypeScript optimizasyon seviyeleri (-O0, -O2, -O3, -Os) benchmark koşucusu.
-// Hem Stage 0 (node index.js) hem Stage 1 (--stage 1 / --bin <yol>) destekler.
+// Saf self-hosting derleyici (bin/rypec) ile --stage 1|2 veya --bin <yol> destekler.
 
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
@@ -9,7 +9,7 @@ import path from "node:path";
 const rootDir = process.cwd();
 const isWin32 = process.platform === "win32";
 
-let stage = "0";
+let stage = "1";
 let binOverride = null;
 let levelsArg = ["O0", "O2", "O3", "Os"];
 let runs = 3;
@@ -28,16 +28,13 @@ for (let i = 0; i < argv.length; i++) {
   }
 }
 
-const isStage0 = !binOverride && stage === "0";
 const compilerBin = binOverride
   ? path.resolve(rootDir, binOverride)
-  : stage === "1"
-    ? path.resolve(rootDir, isWin32 ? "bin/rypec.exe" : "bin/rypec")
-    : stage === "2"
-      ? path.resolve(rootDir, isWin32 ? "bin/rypec_stage2.exe" : "bin/rypec_stage2")
-      : path.resolve(rootDir, "index.js");
+  : stage === "2"
+    ? path.resolve(rootDir, isWin32 ? "bin/rypec_stage2.exe" : "bin/rypec_stage2")
+    : path.resolve(rootDir, isWin32 ? "bin/rypec.exe" : "bin/rypec");
 
-if (!isStage0 && !fs.existsSync(compilerBin)) {
+if (!fs.existsSync(compilerBin)) {
   console.error(`Hata: Derleyici ikilisi bulunamadı: ${compilerBin}`);
   process.exit(1);
 }
@@ -69,19 +66,11 @@ function median(values) {
 
 function measureCompile(src, outPath, level) {
   const t0 = process.hrtime.bigint();
-  if (isStage0) {
-    execFileSync(process.execPath, ["index.js", src, `-${level}`, "-o", outPath], {
-      cwd: rootDir,
-      stdio: "pipe",
-      env: runEnv,
-    });
-  } else {
-    execFileSync(compilerBin, [src, `-${level}`, "-o", outPath], {
-      cwd: rootDir,
-      stdio: "pipe",
-      env: runEnv,
-    });
-  }
+  execFileSync(compilerBin, [src, `-${level}`, "-o", outPath], {
+    cwd: rootDir,
+    stdio: "pipe",
+    env: runEnv,
+  });
   const t1 = process.hrtime.bigint();
   return Number(t1 - t0) / 1e6;
 }
@@ -106,7 +95,7 @@ function measureRun(exePath) {
   return { medianMs: median(timesMs), output: lastOut };
 }
 
-console.log(`=== RypeScript Benchmark [${isStage0 ? "Stage 0" : path.basename(compilerBin)}] (${runs} koşu medyan) ===\n`);
+console.log(`=== RypeScript Benchmark [${path.basename(compilerBin)}] (${runs} koşu medyan) ===\n`);
 
 for (const b of benchmarks) {
   console.log(`[${b.id}] (${b.src})`);

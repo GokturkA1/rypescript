@@ -1,6 +1,6 @@
 // tests/run.mjs
-// Tek birleşik test koşucusu: --stage 0|1|2 veya --bin <yol>
-// Tüm derleme çıktılarını bin/tests-out/ (veya geçici dizine) yazar; tests/ kirlenmez.
+// Tek birleşik test koşucusu: --stage 1|2, --seed veya --bin <yol> [--opt <seviye>]
+// Tüm derleme çıktılarını bin/tests-*/ dizinine yazar; tests/ kirlenmez.
 
 import { execFileSync, spawnSync } from "node:child_process";
 import fs from "node:fs";
@@ -12,8 +12,9 @@ const rootDir = process.cwd();
 const isWin32 = process.platform === "win32";
 
 function parseArgs(argv) {
-  let stage = "0";
+  let stage = "1";
   let binOverride = null;
+  let useSeed = false;
   let optLevel = null;
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -21,65 +22,62 @@ function parseArgs(argv) {
       stage = argv[++i];
     } else if (a === "--bin" && i + 1 < argv.length) {
       binOverride = argv[++i];
+    } else if (a === "--seed") {
+      useSeed = true;
     } else if (a === "--opt" && i + 1 < argv.length) {
       optLevel = argv[++i].replace(/^-/, "");
     }
   }
-  return { stage, binOverride, optLevel };
+  return { stage, binOverride, useSeed, optLevel };
 }
 
-const { stage, binOverride, optLevel } = parseArgs(process.argv.slice(2));
-const isStage0 = !binOverride && stage === "0";
+const { stage, binOverride, useSeed, optLevel } = parseArgs(process.argv.slice(2));
 
 function resolveCompilerBin() {
   if (binOverride) return path.resolve(rootDir, binOverride);
-  if (process.env.RYPESCRIPT_BIN && stage !== "0") {
-    return path.resolve(rootDir, process.env.RYPESCRIPT_BIN);
+  if (useSeed) {
+    if (process.env.RYPESCRIPT_SEED) return path.resolve(rootDir, process.env.RYPESCRIPT_SEED);
+    const manifest = JSON.parse(fs.readFileSync(path.join(rootDir, "bootstrap.json"), "utf8"));
+    const spec = manifest.platforms[`${process.platform}-${process.arch}`];
+    if (!spec) throw new Error(`Desteklenmeyen seed platformu: ${process.platform}-${process.arch}`);
+    return path.resolve(rootDir, "bin/seed", spec.dir, spec.binary);
   }
-  if (stage === "1") {
-    if (isWin32) {
-      const p1 = path.resolve(rootDir, "bin/rypec.exe");
-      const p2 = path.resolve(rootDir, "bin/rypec_win.exe");
-      return fs.existsSync(p1) ? p1 : p2;
-    }
-    return path.resolve(rootDir, "bin/rypec");
+  if (process.env.RYPESCRIPT_BIN) {
+    return path.resolve(rootDir, process.env.RYPESCRIPT_BIN);
   }
   if (stage === "2") {
     return path.resolve(rootDir, isWin32 ? "bin/rypec_stage2.exe" : "bin/rypec_stage2");
   }
-  return path.resolve(rootDir, "index.js");
+  if (stage === "1") {
+    return path.resolve(rootDir, isWin32 ? "bin/rypec.exe" : "bin/rypec");
+  }
+  throw new Error(`Desteklenmeyen --stage değeri: ${stage} (Stage 0 'legacy/stage0-js' dalında arşivlendi; --stage 1|2, --seed veya --bin kullanın)`);
 }
 
 const compilerBin = resolveCompilerBin();
-const label = `${binOverride ? "BIN" : `STAGE ${stage}`}${optLevel ? ` -${optLevel}` : ""}`;
-const outDir = path.join(rootDir, "bin", `tests-s${binOverride ? "custom" : stage}${optLevel ? `-${optLevel}` : ""}`);
+const baseLabel = binOverride ? "BIN" : (useSeed ? "SEED" : `STAGE ${stage}`);
+const label = `${baseLabel}${optLevel ? ` -${optLevel}` : ""}`;
+const outDir = path.join(rootDir, "bin", `tests-${binOverride ? "custom" : (useSeed ? "seed" : `s${stage}`)}${optLevel ? `-${optLevel}` : ""}`);
 fs.mkdirSync(outDir, { recursive: true });
 
+const compilerLibDir = useSeed ? path.dirname(compilerBin) : path.join(rootDir, "bin");
 const runEnv = isWin32
   ? {
       ...process.env,
-      PATH: `${path.join(rootDir, "bin")};${(process.env.MSYS2_UCRT64_ROOT || "C:\\msys64\\ucrt64").replace(/\//g, "\\")}\\bin;${process.env.PATH || ""}`,
+      PATH: `${compilerLibDir};${(process.env.MSYS2_UCRT64_ROOT || "C:\\msys64\\ucrt64").replace(/\//g, "\\")}\\bin;${process.env.PATH || ""}`,
     }
   : {
       ...process.env,
-      LD_LIBRARY_PATH: `${path.join(rootDir, "bin")}:${process.env.LD_LIBRARY_PATH || ""}`,
+      LD_LIBRARY_PATH: `${compilerLibDir}:${process.env.LD_LIBRARY_PATH || ""}`,
     };
 
 function compile(srcRel, outAbs, extraArgs = []) {
   const optArgs = optLevel ? [`-${optLevel}`] : [];
-  if (isStage0) {
-    execFileSync(process.execPath, ["index.js", srcRel, ...optArgs, ...extraArgs, "-o", outAbs], {
-      cwd: rootDir,
-      stdio: "pipe",
-      env: runEnv,
-    });
-  } else {
-    execFileSync(compilerBin, [srcRel, ...optArgs, ...extraArgs, "-o", outAbs], {
-      cwd: rootDir,
-      stdio: "pipe",
-      env: runEnv,
-    });
-  }
+  execFileSync(compilerBin, [srcRel, ...optArgs, ...extraArgs, "-o", outAbs], {
+    cwd: rootDir,
+    stdio: "pipe",
+    env: runEnv,
+  });
 }
 
 const semanticScenarios = [
@@ -113,14 +111,6 @@ const semanticScenarios = [
 ];
 
 function runSemanticDiagnostics() {
-  if (isStage0) {
-    return execFileSync(process.execPath, ["tests/test_semantic_diagnostics.js"], {
-      cwd: rootDir,
-      stdio: "pipe",
-      env: runEnv,
-    }).toString();
-  }
-
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "rypec-sem-"));
   let passed = 0;
   let syntaxRejected = 0;
@@ -241,13 +231,13 @@ const testCases = [
   },
 ];
 
-if (!isStage0 && !fs.existsSync(compilerBin)) {
+if (!fs.existsSync(compilerBin)) {
   console.error(`Hata: Derleyici ikilisi bulunamadı: ${compilerBin}`);
   process.exit(1);
 }
 
 console.log("================================================================================");
-console.log(`       RYPESCRIPT TEST SUITE [${label}] -> ${isStage0 ? "node index.js" : compilerBin}`);
+console.log(`       RYPESCRIPT TEST SUITE [${label}] -> ${compilerBin}`);
 console.log("================================================================================\n");
 
 const results = [];

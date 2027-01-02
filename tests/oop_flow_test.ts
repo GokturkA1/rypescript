@@ -1,7 +1,7 @@
 // playground/oop_flow_test.ts
 // Comprehensive AOT test for Enterprise OOP, Safe Downcasting, Type Narrowing, Switch, and Control Flow
 
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 // 1. Abstract Class & Inheritance
 abstract class Character {

@@ -1,9 +1,9 @@
 // stage1/src/engine/TargetManager.ts
 // Hedef mimari çözümleme ve tek doğruluk kaynağı LLD linker argüman üreticisi.
 
-import { extname } from "../std/path.ts";
-import { File } from "../std/fs.ts";
-import { Process } from "../std/process.ts";
+import { extname } from "../../std/path.ts";
+import { File } from "../../std/fs.ts";
+import { Process } from "../../std/process.ts";
 
 export class ArgNode {
   val: string;

@@ -1,5 +1,5 @@
 // playground/control_flow_edge_test.ts
-import { console, process } from "../src/std/index.ts";
+import { console, process } from "../std/index.ts";
 
 // 1. RAII Disposable Takip
 let disposedCount: number = 0;

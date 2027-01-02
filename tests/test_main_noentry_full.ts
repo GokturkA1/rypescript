@@ -1,5 +1,5 @@
 // playground/test_main_noentry_full.ts
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 @noentry
 function main(): number {

@@ -1,7 +1,7 @@
 // playground/test_simd.ts
 // SIMD Donanım Vektörizasyonu ve Donanım Hızlandırma Testi
 
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 function testSIMDFloat() {
   console.log("=== 1. f32x4 SIMD Temel İşlemler ===");

@@ -1,7 +1,7 @@
 // playground/rest_spread_test.ts
 // Test Rest Parameters (...args) and Spread Operator (...args)
 
-import { console, Console } from "../src/std/index.ts";
+import { console, Console } from "../std/index.ts";
 
 function myLog(prefix: string, ...items: string[]): void {
   Console.write(prefix + " -> ");

@@ -1,4 +1,4 @@
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 function js_log(code: number): void {
   console.log("LOG:", code);

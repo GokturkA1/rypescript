@@ -16,8 +16,8 @@ permissions:
   contents: read
 
 jobs:
-  stage0-and-stage1:
-    name: Stage 0 & Stage 1 (${{ matrix.os }})
+  stage1:
+    name: Stage 1 (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -36,7 +36,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "26"
-          cache: npm
 
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
@@ -112,8 +111,6 @@ jobs:
           fi
           echo "RYPESCRIPT_MLIR_LIB=$MLIR_SO" >> "$GITHUB_ENV"
           echo "LD_LIBRARY_PATH=${GITHUB_WORKSPACE}/bin:${LLVM_LIBDIR}" >> "$GITHUB_ENV"
-          echo "MLIR_SO=${MLIR_SO} LLVM_SO=${LLVM_SO:-MISSING} LLVM_LIBDIR=${LLVM_LIBDIR}"
-          ls -la "$LLVM_LIBDIR"/libMLIR* 2>/dev/null | head -n 10 || true
 
       - name: Cache Cargo & oxc-parser target
         uses: actions/cache@v4
@@ -124,8 +121,11 @@ jobs:
             bin/oxc-target
           key: oxc-${{ runner.os }}-${{ hashFiles('oxc-parser/Cargo.toml', 'oxc-parser/Cargo.lock') }}
 
-      - name: Install npm dependencies
-        run: npm ci
+      - name: Cache pinned seed binary
+        uses: actions/cache@v4
+        with:
+          path: bin/seed
+          key: seed-${{ runner.os }}-${{ hashFiles('bootstrap.json') }}
 
       - name: Build oxc-parser
         run: npm run build:oxc
@@ -137,27 +137,20 @@ jobs:
         if: runner.os == 'Windows'
         run: npm run build:mlir-win
 
-      - name: Static checks (cycles & std parity)
-        run: |
-          npm run check:cycles
-          npm run check:std-parity
+      - name: Fetch pinned bootstrap seed (0.1.2)
+        run: npm run fetch:seed
 
-      - name: Run Stage 0 test suite (33 scenarios)
-        run: npm run test:s0
+      - name: Static check (import cycles)
+        run: npm run check:cycles
 
-      - name: Run Stage 0 test suite at -O2 (33 scenarios)
-        run: node tests/run.mjs --stage 0 --opt O2
-
-      - name: Run Stage 0 JIT smoke tests (-O2)
-        run: |
-          node index.js tests/decorators_test.ts --jit -O2
-          node index.js tests/std_test.ts --jit -O2
-
-      - name: Build Stage 1 (Stage 0 -> Stage 1)
+      - name: Build Stage 1 (Seed 0.1.2 -> Stage 1)
         run: node scripts/bootstrap.mjs --skip-tests
 
       - name: Run Stage 1 test suite (33 scenarios)
         run: npm run test:s1
+
+      - name: Run Stage 1 test suite at -O2 (33 scenarios)
+        run: node tests/run.mjs --stage 1 --opt O2
 
       - name: Run Stage 1 test suite at -O3 (33 scenarios)
         run: node tests/run.mjs --stage 1 --opt O3
@@ -188,7 +181,7 @@ jobs:
 
   bootstrap:
     name: Bootstrap Fixed-Point (${{ matrix.os }})
-    needs: [stage0-and-stage1]
+    needs: [stage1]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     strategy:
@@ -320,7 +313,7 @@ jobs:
 
           cp dist-src/linux/rypec dist-src/linux/librypescript_bridge.so dist-src/linux/liboxc_parser.so dist-src/linux/libMLIR-C.so "$LINUX_DIR/"
           chmod 755 "$LINUX_DIR/rypec" "$LINUX_DIR/librypescript_bridge.so" "$LINUX_DIR/liboxc_parser.so" "$LINUX_DIR/libMLIR-C.so"
-          cp src/std/*.ts "$LINUX_DIR/std/"
+          cp std/*.ts "$LINUX_DIR/std/"
           cp LICENSE README.md "$LINUX_DIR/"
           tar -C dist-stage -czf "dist/rypescript-${TAG}-linux-x86_64.tar.gz" "rypescript-${TAG}-linux-x86_64"
 
@@ -333,7 +326,7 @@ jobs:
              dist-src/windows/libMLIR-C.dll.a \
              dist-src/windows/libnode.a \
              "$WIN_DIR/"
-          cp src/std/*.ts "$WIN_DIR/std/"
+          cp std/*.ts "$WIN_DIR/std/"
           cp LICENSE README.md "$WIN_DIR/"
           (cd dist-stage && zip -r "../dist/rypescript-${TAG}-windows-x86_64.zip" "rypescript-${TAG}-windows-x86_64")
 

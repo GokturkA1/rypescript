@@ -1,10 +1,10 @@
 // stage1/src/frontend/ModuleResolver.ts
 // Platform-bağımsız bağlantı: liboxc_parser (.so / .dll) -L/-l veya hedef bağlayıcı ile bağlanır.
 
-import { File } from "../std/fs.ts";
-import { dirname, basename, extname, join, normalize } from "../std/path.ts";
-import { eprintln } from "../std/io.ts";
-import { Process } from "../std/process.ts";
+import { File } from "../../std/fs.ts";
+import { dirname, basename, extname, join, normalize } from "../../std/path.ts";
+import { eprintln } from "../../std/io.ts";
+import { Process } from "../../std/process.ts";
 import { DecoratorParser, ParseDecoratorsResult } from "./DecoratorParser.ts";
 import { ASTDoc } from "./ASTNode.ts";
 

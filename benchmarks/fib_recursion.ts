@@ -1,7 +1,7 @@
 // benchmarks/fib_recursion.ts
 // Özyinelemeli Fibonacci çağrı ve dal tahmini benchmark'ı.
 
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 function fib(n: i32): i32 {
   if (n <= 1) return n;

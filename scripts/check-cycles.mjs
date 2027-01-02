@@ -2,10 +2,14 @@
 import fs from "node:fs";
 import path from "node:path";
 
-const targetRoot = process.argv[2] || "stage1";
+const targetRoots = process.argv.slice(2);
+if (targetRoots.length === 0) {
+  targetRoots.push("src", "std");
+}
 const files = [];
 
 function walk(dir) {
+  if (!fs.existsSync(dir)) return;
   for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
     const full = path.join(dir, ent.name);
     if (ent.isDirectory()) walk(full);
@@ -13,7 +17,8 @@ function walk(dir) {
   }
 }
 
-walk(targetRoot);
+for (const root of targetRoots) walk(root);
+const targetLabel = targetRoots.join(" + ");
 const fileSet = new Set(files);
 const graph = new Map();
 
@@ -50,7 +55,7 @@ for (const f of files) {
   if (!visited.has(f)) dfs(f, [f]);
 }
 
-console.log(`[check-cycles] ${targetRoot}/: ${files.length} TS dosyası, ${cycles.length} döngü`);
+console.log(`[check-cycles] ${targetLabel}: ${files.length} TS dosyası, ${cycles.length} döngü`);
 if (cycles.length > 0) {
   for (const c of cycles) console.error(`  CYCLE: ${c}`);
   process.exit(1);

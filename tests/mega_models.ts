@@ -1,6 +1,6 @@
 // mega_models.ts - OOP, Kalıtım, VTable ve Generic Sınıflar
 import { EntityHeader } from "./mega_types.ts";
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 // 1. Taban Sınıf (Base Class)
 export class Entity {

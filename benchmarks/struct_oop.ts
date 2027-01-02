@@ -1,7 +1,7 @@
 // benchmarks/struct_oop.ts
 // Sınıf, kalıtım, sanal metot çağrısı (vtable) ve nesne erişimi benchmark'ı.
 
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 class Accumulator {
   factor: i64;

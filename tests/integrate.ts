@@ -1,5 +1,5 @@
 // test.ts - Rypescript All-in-One Comprehensive Test Suite
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 // ==========================================
 // 1. BÖLÜM: INTERFACE VE STRUCT İŞLEMLERİ

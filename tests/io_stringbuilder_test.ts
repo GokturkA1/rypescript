@@ -8,7 +8,7 @@ import {
   eprint,
   eprintln,
   Console,
-} from "../src/std/index.ts";
+} from "../std/index.ts";
 
 function testBasicStringBuilder(): void {
   let sb = new StringBuilder(16);

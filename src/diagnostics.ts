@@ -1,7 +1,7 @@
 // stage1/src/diagnostics.ts
 // Kaynak satır/sütun konumu, kod kesiti ve '^' işaretçisi ile temiz teşhis raporlayıcı.
 
-import { eprintln } from "./std/io.ts";
+import { eprintln } from "../std/io.ts";
 import { strEqUtil } from "./ir/LowererTypes.ts";
 
 export class SourceEntry {

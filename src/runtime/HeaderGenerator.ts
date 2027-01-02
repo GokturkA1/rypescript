@@ -1,9 +1,9 @@
 // stage1/src/runtime/HeaderGenerator.ts
 // Gerçek C Header (.h) Üretici ve LP64/LLP64 Duyarlı C Header Scraper
 
-import { StringBuilder } from "../std/stringbuilder.ts";
+import { StringBuilder } from "../../std/stringbuilder.ts";
 import { TargetInfo } from "../engine/TargetManager.ts";
-import { File } from "../std/fs.ts";
+import { File } from "../../std/fs.ts";
 import { ClassRegistry, EnumRegistry, FunctionRegistry, strEqUtil } from "../ir/LowererTypes.ts";
 
 export class CHeaderProto {

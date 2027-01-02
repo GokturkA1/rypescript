@@ -1,17 +1,17 @@
 // stage1/main.ts
 // RypeScript Compiler (Stage 1) - Native Binary CLI & Orchestrator
 
-import { CommandLine } from "./src/std/process.ts";
-import { File } from "./src/std/fs.ts";
-import { println, print, eprintln } from "./src/std/io.ts";
-import { TargetManager, TargetInfo, ArgNode, ArgList } from "./src/engine/TargetManager.ts";
-import { CompilerEngine } from "./src/engine/CompilerEngine.ts";
-import { ModuleResolver, ResolveResult, StringNode } from "./src/frontend/ModuleResolver.ts";
-import { SemanticAnalyzer } from "./src/semantics/SemanticAnalyzer.ts";
-import { DiagnosticReporter } from "./src/diagnostics.ts";
-import { MLIRBuilder } from "./src/ir/MLIRBuilder.ts";
-import { ASTLowering } from "./src/ir/ASTLowerer.ts";
-import { HeaderGenerator } from "./src/runtime/HeaderGenerator.ts";
+import { CommandLine } from "../std/process.ts";
+import { File } from "../std/fs.ts";
+import { println, print, eprintln } from "../std/io.ts";
+import { TargetManager, TargetInfo, ArgNode, ArgList } from "./engine/TargetManager.ts";
+import { CompilerEngine } from "./engine/CompilerEngine.ts";
+import { ModuleResolver, ResolveResult, StringNode } from "./frontend/ModuleResolver.ts";
+import { SemanticAnalyzer } from "./semantics/SemanticAnalyzer.ts";
+import { DiagnosticReporter } from "./diagnostics.ts";
+import { MLIRBuilder } from "./ir/MLIRBuilder.ts";
+import { ASTLowering } from "./ir/ASTLowerer.ts";
+import { HeaderGenerator } from "./runtime/HeaderGenerator.ts";
 
 export function printHelp(): void {
   println("RypeScript Native Compiler (Stage 1)");

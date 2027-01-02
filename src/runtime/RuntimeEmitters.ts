@@ -1,7 +1,7 @@
 // stage1/src/runtime/RuntimeEmitters.ts
 // Platforma duyarlı (Linux/Windows/Wasm) freestanding runtime ve güvenlik sertleştirmeleri.
 
-import { StringBuilder } from "../std/stringbuilder.ts";
+import { StringBuilder } from "../../std/stringbuilder.ts";
 import { TargetInfo } from "../engine/TargetManager.ts";
 
 export class RuntimeEmitters {

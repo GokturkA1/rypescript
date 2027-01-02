@@ -1,7 +1,7 @@
 // playground/std_test.ts
 // RypeScript Standart Kütüphanesi (std/) Kapsamlı Entegrasyon ve Doğrulama Testi
 
-import { Buffer, File, Path, basename, dirname, extname, join, CommandLine, getenv, Process, exit, console } from "../src/std/index.ts";
+import { Buffer, File, Path, basename, dirname, extname, join, CommandLine, getenv, Process, exit, console } from "../std/index.ts";
 
 function assert(condition: bool, message: string): void {
   if (!condition) {

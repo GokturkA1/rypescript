@@ -1,5 +1,5 @@
 // playground/test_main_override.ts
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 interface Calculator {
   add(a: number, b: number): number;

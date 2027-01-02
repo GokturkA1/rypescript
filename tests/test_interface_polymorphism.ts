@@ -1,5 +1,5 @@
 // playground/test_interface_polymorphism.ts
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 // 1. Metotsuz Saf Veri Arayüzü (Geriye Dönük Uyumluluk: Düz Struct)
 interface Point {

@@ -1,4 +1,4 @@
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 function sumI32(arr: i32[]): i32 {
   let sum: i32 = 0;

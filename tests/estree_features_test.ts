@@ -1,7 +1,7 @@
 // playground/estree_features_test.ts
 // Yeni eklenen ESTree ifade ve deyimlerinin (Statements & Expressions) kapsamlı doğrulama testi
 
-import { console, exit } from "../src/std/index.ts";
+import { console, exit } from "../std/index.ts";
 
 function assert(condition: bool, msg: string): void {
   if (!condition) {

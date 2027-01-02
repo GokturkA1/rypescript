@@ -2,7 +2,7 @@
 // MLIR/LLVM lowering, MCJIT yürütme ve TargetManager tabanlı In-Process LLD bağlayıcı.
 
 import { TargetInfo, TargetManager, ArgNode, ArgList } from "./TargetManager.ts";
-import { println, eprintln } from "../std/io.ts";
+import { println, eprintln } from "../../std/io.ts";
 
 export declare function mlirRegisterAllPasses(): void;
 export declare function mlirContextCreate(): pointer;

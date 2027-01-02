@@ -1,5 +1,5 @@
 // playground/ultimate_models.ts
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 // 1. Taban Sınıf (Base Class)
 export class Resource {

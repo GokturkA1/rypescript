@@ -6,7 +6,7 @@
 // 4. Karakter bayt dönüşümleri (str.charCodeAt, String.fromCharCode)
 // 5. exit(code) / process.exit(code)
 
-import { console, exit } from "../src/std/index.ts";
+import { console, exit } from "../std/index.ts";
 
 function assert(condition: bool, message: string): void {
   if (!condition) {

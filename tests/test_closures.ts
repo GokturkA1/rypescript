@@ -1,5 +1,5 @@
 // playground/test_closures.ts
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 type UnaryFn = (x: number) => number;
 type BinaryFn = (a: number, b: number) => number;

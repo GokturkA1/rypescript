@@ -1,5 +1,5 @@
 // playground/static_namespace_test.ts
-import { console } from "../src/std/index.ts";
+import { console } from "../std/index.ts";
 
 class MathOps {
   static count: number = 10;

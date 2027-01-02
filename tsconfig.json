@@ -14,7 +14,9 @@
   },
   "include": [
     "rypescript.d.ts",
-    "playground/**/*.ts",
-    "stage1/**/*.ts"
+    "src/**/*.ts",
+    "std/**/*.ts",
+    "tests/**/*.ts",
+    "benchmarks/**/*.ts"
   ]
 }
