@@ -135,17 +135,20 @@ function disposeErrorOut(errMem: pointer): void {
 }
 
 function getMlirOptPrefix(optLevel: string): string {
+  // Note: MLIR's `inline` pass defaults to max-iterations=4, inlining-threshold=-1U
+  // and blows up exponentially on mutually recursive functions (e.g. std/json.ts).
+  // Inlining is handled cleanly by LLVM's cost-model inliner in LLVMRunPasses.
   if (optLevel === "O1") {
     return "rype-ownership-verify,rype-devirtualize,rype-closure-opt,rype-union-opt,rype-escape-analysis,convert-rype-to-llvm,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),symbol-dce,";
   }
   if (optLevel === "O2") {
-    return "rype-ownership-verify,rype-devirtualize,rype-closure-opt,rype-union-opt,rype-escape-analysis,convert-rype-to-llvm,inline,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),symbol-dce,";
+    return "rype-ownership-verify,rype-devirtualize,rype-closure-opt,rype-union-opt,rype-escape-analysis,convert-rype-to-llvm,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),symbol-dce,";
   }
   if (optLevel === "O3") {
-    return "rype-ownership-verify,rype-devirtualize,rype-closure-opt,rype-union-opt,rype-escape-analysis,convert-rype-to-llvm,inline,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),inline,func.func(canonicalize,cse),symbol-dce,";
+    return "rype-ownership-verify,rype-devirtualize,rype-closure-opt,rype-union-opt,rype-escape-analysis,convert-rype-to-llvm,func.func(sccp,canonicalize,cse,loop-invariant-code-motion),symbol-dce,";
   }
   if (optLevel === "Os" || optLevel === "Oz") {
-    return "rype-ownership-verify,rype-devirtualize,rype-closure-opt,rype-union-opt,rype-escape-analysis,convert-rype-to-llvm,inline,func.func(sccp,canonicalize,cse),symbol-dce,";
+    return "rype-ownership-verify,rype-devirtualize,rype-closure-opt,rype-union-opt,rype-escape-analysis,convert-rype-to-llvm,func.func(sccp,canonicalize,cse),symbol-dce,";
   }
   return "rype-ownership-verify,convert-rype-to-llvm,";
 }

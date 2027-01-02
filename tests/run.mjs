@@ -181,6 +181,7 @@ const testCases = [
   { name: "RypeScript Custom MLIR Dialect (rype.*)", type: "aot", src: "tests/rype_dialect_test.ts", id: "rype_dialect_test", expect: ["TÜM RYPE DIALECT TESTLERİ BAŞARIYLA GEÇTİ"] },
   { name: "RypeScript Dialect Faz 2 (itable, closure, union-opt)", type: "aot", src: "tests/rype_dialect_faz2_test.ts", id: "rype_dialect_faz2_test", expect: ["TÜM RYPE DIALECT FAZ 2 TESTLERİ BAŞARIYLA GEÇTİ"] },
   { name: "RypeScript Dialect Faz 3 (move, borrow, using, verify)", type: "aot", src: "tests/rype_dialect_faz3_test.ts", id: "rype_dialect_faz3_test", expect: ["TÜM RYPE DIALECT FAZ 3 TESTLERİ BAŞARIYLA GEÇTİ"] },
+  { name: "Dynamic Runtime & JSON (std/dyn + std/json)", type: "aot", src: "tests/dyn_json_test.ts", id: "dyn_json_test", expect: ["TÜM DYN & JSON TESTLERİ BAŞARIYLA GEÇTİ"] },
   { name: "Compiler: Rest Parameters & Spread Syntax (...args)", type: "aot", src: "tests/rest_spread_test.ts", id: "rest_spread_test" },
   {
     name: isWin32 ? "Shared Library (.dll) FFI Export" : "Shared Object (.so) FFI Export",
